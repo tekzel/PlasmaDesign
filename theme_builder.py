@@ -1910,13 +1910,51 @@ cp -a "$SRC_DIR/." "$DST_DIR/"
 rm -f "$DST_DIR/install-sddm.sh"
 chmod -R a+rX "$DST_DIR"
 
+# Update KDE's native SDDM config (/etc/sddm.conf.d/kde_settings.conf) so both SDDM
+# and KDE System Settings immediately recognize '{slug}' as the active theme.
+# Also clean up legacy drop-in files and update /etc/sddm.conf if it overrides [Theme].
 mkdir -p /etc/sddm.conf.d
-rm -f /etc/sddm.conf.d/plasmadesign-theme.conf
-cat > /etc/sddm.conf.d/99-plasmadesign-theme.conf <<EOF
-[Theme]
-Current={slug}
-EOF
-chmod 644 /etc/sddm.conf.d/99-plasmadesign-theme.conf
+rm -f /etc/sddm.conf.d/plasmadesign-theme.conf /etc/sddm.conf.d/99-plasmadesign-theme.conf
+
+set_sddm_theme_key() {{
+    local cfg_file="$1"
+    if command -v kwriteconfig6 >/dev/null 2>&1; then
+        kwriteconfig6 --file "$cfg_file" --group Theme --key Current "{slug}"
+    elif command -v python3 >/dev/null 2>&1; then
+        python3 - "$cfg_file" "{slug}" <<'PYEOF'
+import sys, os
+path, slug = sys.argv[1], sys.argv[2]
+lines = open(path, encoding="utf-8", errors="ignore").read().splitlines() if os.path.isfile(path) else []
+in_t = has_t = saw_c = False
+out = []
+for ln in lines:
+    st = ln.strip()
+    if st.startswith("[") and st.endswith("]"):
+        if in_t and not saw_c:
+            out.append(f"Current={{slug}}"); saw_c = True
+        in_t = (st == "[Theme]")
+        if in_t: has_t = True
+        out.append(ln); continue
+    if in_t and "=" in ln and not st.startswith(("#", ";")) and ln.split("=", 1)[0].strip() == "Current":
+        out.append(f"Current={{slug}}"); saw_c = True; continue
+    out.append(ln)
+if in_t and not saw_c:
+    out.append(f"Current={{slug}}")
+elif not has_t:
+    if out and out[-1].strip(): out.append("")
+    out.extend(["[Theme]", f"Current={{slug}}"])
+open(path, "w", encoding="utf-8").write("\\n".join(out) + "\\n")
+PYEOF
+    else
+        printf '[Theme]\\nCurrent={slug}\\n' > "$cfg_file"
+    fi
+    chmod 644 "$cfg_file"
+}}
+
+set_sddm_theme_key "/etc/sddm.conf.d/kde_settings.conf"
+if [ -f /etc/sddm.conf ] && grep -Eq '^[[:space:]]*Current[[:space:]]*=' /etc/sddm.conf; then
+    set_sddm_theme_key "/etc/sddm.conf"
+fi
 
 echo "Installed and activated SDDM login theme '{spec.name}' at $DST_DIR"
 """

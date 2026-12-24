@@ -2662,9 +2662,12 @@ fi
         if has_ksplash
         else ""
     )
-    sddm_note = (
-        f'echo "Optional: To install the SDDM login screen system-wide, run:"\n'
-        f'echo "  sudo $TARGET_SHARE/sddm/themes/{slug}/install-sddm.sh"\n'
+    sddm_install_block = (
+        f'\nif [ -x "$TARGET_SHARE/sddm/themes/{slug}/install-sddm.sh" ]; then\n'
+        f'    echo ""\n'
+        f'    echo "Installing SDDM login screen theme (requires sudo)..."\n'
+        f'    sudo "$TARGET_SHARE/sddm/themes/{slug}/install-sddm.sh" || echo "Skipped SDDM login screen install. You can run it later with: sudo $TARGET_SHARE/sddm/themes/{slug}/install-sddm.sh"\n'
+        f'fi\n'
         if has_sddm
         else ""
     )
@@ -2699,9 +2702,10 @@ if command -v systemctl >/dev/null 2>&1; then
     systemctl --user restart plasma-plasmashell.service >/dev/null 2>&1 || true
 fi
 
+{sddm_install_block}
 echo ""
 echo "Done! '{spec.name}' is installed and applied."
-{sddm_note}"""
+"""
 
     uninstall_sh = f"""#!/usr/bin/env bash
 set -euo pipefail
@@ -2743,9 +2747,7 @@ How to install on any KDE Plasma 6 Linux computer:
   2. Run the installer:
        cd {root_dir}
        ./install.sh
-
-Optional SDDM Login Screen (requires sudo):
-  sudo ~/.local/share/sddm/themes/{slug}/install-sddm.sh
+     (If SDDM Login Screen is included, install.sh will prompt for sudo to activate it.)
 
 To uninstall and revert to Breeze Dark:
   ./uninstall.sh

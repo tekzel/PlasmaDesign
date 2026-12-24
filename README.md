@@ -15,6 +15,12 @@
 python3 main.py
 ```
 
+To add PlasmaDesign to your KDE Application Launcher and register its native Wayland taskbar/titlebar icon:
+
+```bash
+./install-desktop.sh
+```
+
 The main window automatically follows your active KDE light/dark color scheme and updates live when your system theme changes.
 
 ## Key Features

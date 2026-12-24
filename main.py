@@ -598,6 +598,14 @@ def main():
 
     app = QtWidgets.QApplication(sys.argv)
     app.setApplicationName("PlasmaDesign")
+    app.setApplicationDisplayName("PlasmaDesign")
+    app.setDesktopFileName("org.tekzel.plasmadesign")
+
+    icon_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "plasmadesign.svg")
+    app_icon = QtGui.QIcon(icon_path) if os.path.isfile(icon_path) else QtGui.QIcon.fromTheme("org.tekzel.plasmadesign")
+    if not app_icon.isNull():
+        app.setWindowIcon(app_icon)
+
     apply_kde_system_palette(app)
 
     # Live-follow KDE Plasma light/dark mode switches via kdeglobals
@@ -617,6 +625,8 @@ def main():
     watcher.directoryChanged.connect(lambda p: QtCore.QTimer.singleShot(150, lambda: _reload_system_theme(p)))
 
     win = MainWindow()
+    if not app_icon.isNull():
+        win.setWindowIcon(app_icon)
     win.show()
     sys.exit(exec_app(app))
 

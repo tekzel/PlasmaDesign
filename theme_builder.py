@@ -1153,7 +1153,7 @@ headerbar:backdrop, .titlebar:backdrop {{
     box-shadow: none;
 }}
 
-button {{
+button:not(.titlebutton) {{
     background-color: {spec.button_bg};
     background-image: none;
     color: {spec.text_primary};
@@ -1161,13 +1161,13 @@ button {{
     border-radius: {spec.radius_button}px;
 }}
 
-button:hover {{
+button:not(.titlebutton):hover {{
     background-color: {spec.button_hover_bg};
     background-image: none;
     border-color: {spec.accent_primary};
 }}
 
-button.suggested-action {{
+button.suggested-action:not(.titlebutton) {{
     background-color: {spec.accent_primary};
     background-image: none;
     color: {spec.selection_fg};
@@ -1247,7 +1247,165 @@ tooltip, tooltip.background {{
     border: 1px solid {spec.border_color};
     border-radius: {spec.radius_tooltip}px;
 }}
+{_build_gtk_titlebutton_css(spec, gtk_version)}
 """
+
+
+def _build_gtk_titlebutton_css(spec: ThemeSpec, gtk_version: int = 3) -> str:
+    """CSS rules styling GTK 3/4 CSD window control buttons (works inside Flatpaks too)."""
+    is_win11 = spec.win_btn_style == "Windows 11 (Fluent)"
+    btn_w = 34 if is_win11 else 22
+    btn_h = 26 if is_win11 else 22
+    btn_rad = 0 if is_win11 else 999
+    bg_sz = f"{btn_w}px {btn_h}px" if is_win11 else "20px 20px"
+    gtk3_icon_reset = "    -gtk-icon-source: none;\n" if gtk_version == 3 else ""
+
+    def _sels(kind: str, pseudo: str = "", maximized: bool = False) -> str:
+        prefix = ".maximized " if maximized else ""
+        parts = [
+            f"{prefix}headerbar button.titlebutton.{kind}{pseudo}",
+            f"{prefix}.titlebar button.titlebutton.{kind}{pseudo}",
+        ]
+        if gtk_version == 4:
+            parts.append(f"{prefix}windowcontrols > button.{kind}{pseudo}")
+        return ",\n".join(parts)
+
+    base_sels = [
+        "headerbar button.titlebutton",
+        ".titlebar button.titlebutton",
+    ]
+    img_sels = [
+        "headerbar button.titlebutton image",
+        ".titlebar button.titlebutton image",
+    ]
+    if gtk_version == 4:
+        base_sels.append("windowcontrols > button")
+        img_sels.append("windowcontrols > button > image")
+
+    rules = [
+        "\n/* Window Decoration Titlebuttons (native & Flatpak CSD apps) */",
+        ",\n".join(base_sels)
+        + f" {{\n"
+        f"    background-color: transparent;\n"
+        f"    background-repeat: no-repeat;\n"
+        f"    background-position: center;\n"
+        f"    background-size: {bg_sz};\n"
+        f"    border: none;\n"
+        f"    border-image: none;\n"
+        f"    box-shadow: none;\n"
+        f"    min-width: {btn_w}px;\n"
+        f"    min-height: {btn_h}px;\n"
+        f"    padding: 0;\n"
+        f"    margin: 0;\n"
+        f"    border-radius: {btn_rad}px;\n"
+        f"    color: transparent;\n"
+        f"{gtk3_icon_reset}"
+        f"}}",
+        ",\n".join(img_sels) + " {\n    color: transparent;\n    opacity: 0;\n}",
+    ]
+
+    state_map = [
+        ("", "normal"),
+        (":hover", "hover"),
+        (":active", "active"),
+        (":backdrop", "backdrop-normal"),
+        (":backdrop:hover", "backdrop-hover"),
+        (":backdrop:active", "backdrop-active"),
+    ]
+    for kind, asset_prefix, is_max in [
+        ("close", "close", False),
+        ("maximize", "maximize", False),
+        ("maximize", "maximized", True),
+        ("minimize", "minimize", False),
+    ]:
+        for pseudo, state_name in state_map:
+            rules.append(
+                f'{_sels(kind, pseudo, maximized=is_max)} {{\n'
+                f'    background-color: transparent;\n'
+                f'    border: none;\n'
+                f'    background-image: url("plasmadesign-buttons/{asset_prefix}-{state_name}.svg");\n'
+                f'}}'
+            )
+
+    return "\n\n".join(rules) + "\n"
+
+
+def build_gtk_titlebutton_svgs(spec: ThemeSpec) -> Dict[str, bytes]:
+    """Generate standalone SVG titlebutton assets for GTK 3 & GTK 4 CSD (and Flatpaks)."""
+    hdr_fg = best_text_on(spec.header_bg, "#F8FAFC", "#0F172A")
+    is_win11 = spec.win_btn_style == "Windows 11 (Fluent)"
+    is_traffic = spec.win_btn_style.startswith("Traffic lights")
+    w = 34 if is_win11 else 22
+    h = 26 if is_win11 else 22
+    cx, cy = w / 2.0, h / 2.0
+
+    col_map = {
+        "close": spec.win_btn_close_color,
+        "maximize": spec.win_btn_max_color,
+        "maximized": spec.win_btn_max_color,
+        "minimize": spec.win_btn_min_color,
+    }
+
+    def _glyph(kind: str, col: str, op: float = 0.96) -> str:
+        s = f'stroke="{col}" stroke-opacity="{op:.2f}" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" fill="none"'
+        if kind == "close":
+            return f'<line x1="{cx-4.2}" y1="{cy-4.2}" x2="{cx+4.2}" y2="{cy+4.2}" {s}/><line x1="{cx+4.2}" y1="{cy-4.2}" x2="{cx-4.2}" y2="{cy+4.2}" {s}/>'
+        if kind == "maximize":
+            return f'<rect x="{cx-4.2}" y="{cy-4.2}" width="8.4" height="8.4" rx="1.2" {s}/>'
+        if kind == "maximized":
+            return f'<rect x="{cx-4.6}" y="{cy-2.2}" width="7.0" height="7.0" rx="1.0" {s}/><path d="M {cx-2.2},{cy-2.2} V {cy-4.4} H {cx+4.4} V {cy+2.2} H {cx+2.4}" {s}/>'
+        return f'<line x1="{cx-4.5}" y1="{cy+0.5}" x2="{cx+4.5}" y2="{cy+0.5}" {s}/>'
+
+    svgs: Dict[str, bytes] = {}
+    states = [
+        ("normal", False, False, False),
+        ("hover", True, False, False),
+        ("active", False, True, False),
+        ("backdrop-normal", False, False, True),
+        ("backdrop-hover", True, False, False),
+        ("backdrop-active", False, True, False),
+    ]
+    for kind in ("close", "maximize", "maximized", "minimize"):
+        btn_col = col_map[kind]
+        pressed_col = blend_hex(btn_col, "#000000", 0.20)
+        for sname, is_hov, is_prs, is_dim in states:
+            parts: List[str] = []
+            if is_traffic:
+                rad = 7.0
+                fill_c = spec.text_muted if (is_dim or (spec.win_btn_style == "Traffic lights (hover)" and not is_hov and not is_prs)) else (pressed_col if is_prs else btn_col)
+                op = 0.45 if is_dim else 0.96
+                parts.append(f'<circle cx="{cx}" cy="{cy}" r="{rad:.1f}" fill="{fill_c}" fill-opacity="{op:.2f}"/>')
+                if is_hov or is_prs:
+                    parts.append(_glyph(kind, "#FFFFFF", 0.96))
+            elif is_win11:
+                if is_hov:
+                    bg = btn_col if kind == "close" else "#FFFFFF"
+                    op = 0.96 if kind == "close" else 0.14
+                    parts.append(f'<rect x="0" y="0" width="{w}" height="{h}" fill="{bg}" fill-opacity="{op:.2f}"/>')
+                elif is_prs:
+                    bg = pressed_col if kind == "close" else "#FFFFFF"
+                    op = 0.98 if kind == "close" else 0.24
+                    parts.append(f'<rect x="0" y="0" width="{w}" height="{h}" fill="{bg}" fill-opacity="{op:.2f}"/>')
+                fg = "#FFFFFF" if ((is_hov or is_prs) and kind == "close") else (spec.text_muted if is_dim else hdr_fg)
+                parts.append(_glyph(kind, fg, 0.55 if is_dim else 0.96))
+            else:
+                rad = 8.0
+                if is_hov or is_prs:
+                    bg = btn_col if kind == "close" else hdr_fg
+                    op = 0.92 if kind == "close" else 0.18
+                    parts.append(f'<circle cx="{cx}" cy="{cy}" r="{rad:.1f}" fill="{bg}" fill-opacity="{op:.2f}"/>')
+                fg = "#FFFFFF" if ((is_hov or is_prs) and kind == "close") else (spec.text_muted if is_dim else hdr_fg)
+                parts.append(_glyph(kind, fg, 0.55 if is_dim else 0.95))
+
+            svg_str = (
+                f'<?xml version="1.0" encoding="UTF-8"?>\n'
+                f'<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}">\n'
+                + "  "
+                + "\n  ".join(parts)
+                + "\n</svg>\n"
+            )
+            svgs[f"{kind}-{sname}.svg"] = svg_str.encode("utf-8")
+    return svgs
 
 
 # ---------------------------------------------------------------------------
@@ -2209,10 +2367,14 @@ Theme={ksplash_target}
         if preview_png_bytes:
             files[f"{sd}/preview.png"] = preview_png_bytes
 
-    # 9. GTK 3 / GTK 4 CSS Overrides
+    # 9. GTK 3 / GTK 4 CSS Overrides + CSD Window Decoration Buttons (native & Flatpak)
     if want_gtk:
         config_files["gtk-3.0/gtk.css"] = build_gtk_css(spec, gtk_version=3).encode("utf-8")
         config_files["gtk-4.0/gtk.css"] = build_gtk_css(spec, gtk_version=4).encode("utf-8")
+        gtk_btn_svgs = build_gtk_titlebutton_svgs(spec)
+        for fn, svg_bytes in gtk_btn_svgs.items():
+            config_files[f"gtk-3.0/plasmadesign-buttons/{fn}"] = svg_bytes
+            config_files[f"gtk-4.0/plasmadesign-buttons/{fn}"] = svg_bytes
 
     return files, config_files
 
@@ -2484,7 +2646,7 @@ def install_theme_to_host(
         dst = os.path.join(local_config, rel_path)
         os.makedirs(os.path.dirname(dst), exist_ok=True)
         # Back up any non-PlasmaDesign user GTK CSS once before overwriting
-        if os.path.isfile(dst):
+        if rel_path.endswith("gtk.css") and os.path.isfile(dst):
             try:
                 existing = open(dst, "r", encoding="utf-8", errors="ignore").read(256)
                 if PLASMADESIGN_GTK_MARKER not in existing and not os.path.isfile(dst + ".plasmadesign.bak"):
@@ -2622,6 +2784,10 @@ for gv in gtk-3.0 gtk-4.0; do
             cp -n "$TARGET_CONFIG/$gv/gtk.css" "$TARGET_CONFIG/$gv/gtk.css.plasmadesign.bak" || true
         fi
         cp "$SCRIPT_DIR/config/$gv/gtk.css" "$TARGET_CONFIG/$gv/gtk.css"
+    fi
+    if [ -d "$SCRIPT_DIR/config/$gv/plasmadesign-buttons" ]; then
+        rm -rf "$TARGET_CONFIG/$gv/plasmadesign-buttons"
+        cp -a "$SCRIPT_DIR/config/$gv/plasmadesign-buttons" "$TARGET_CONFIG/$gv/plasmadesign-buttons"
     fi
 done
 
@@ -2766,6 +2932,7 @@ for gv in gtk-3.0 gtk-4.0; do
         rm -f "$TARGET_CONFIG/$gv/gtk.css"
         [ -f "$TARGET_CONFIG/$gv/gtk.css.plasmadesign.bak" ] && mv "$TARGET_CONFIG/$gv/gtk.css.plasmadesign.bak" "$TARGET_CONFIG/$gv/gtk.css"
     fi
+    rm -rf "$TARGET_CONFIG/$gv/plasmadesign-buttons"
 done
 
 if command -v plasma-apply-lookandfeel >/dev/null 2>&1; then

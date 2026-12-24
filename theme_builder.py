@@ -23,6 +23,7 @@ import re
 import shutil
 import subprocess
 import tarfile
+import time
 import xml.etree.ElementTree as ET
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -208,15 +209,18 @@ def build_frame_svg(
     dual_highlight: bool = True,
     margin: int = 6,
     include_thick: bool = False,
-    shadow_size: int = 10,
+    shadow_size: int = 14,
+    is_light: bool = False,
 ) -> str:
     c = 8
     m = 32
     r = max(0, min(c - 1, int(radius)))
-    sh = shadow_size
+    sh = max(0, int(shadow_size))
     x0, y0 = 10, 10
     x1, y1 = 80, 10
-    x2, y2 = 170, 10
+    x2, y2 = 80 + (2 * sh + m) + 20, 10
+    total_w = x2 + (2 * c + m) + 12
+    total_h = max(96, 10 + 2 * sh + m + 16)
 
     def corner_path(cx: float, cy: float, kind: str, rad: float, inset: float = 0.0) -> str:
         rr = max(0.0, rad - inset)
@@ -249,10 +253,10 @@ def build_frame_svg(
         if kind == "bl":
             if rr <= 0:
                 return f"M {cx+inset},{cy} V {cy+c-inset} H {cx+c}"
-            return f"M {cx+inset},{cy} V {cy+c-inset-rr} A {rr},{rr} 0 0 1 {cx+inset+rr},{cy+c-inset} H {cx+c}"
+            return f"M {cx+inset},{cy} V {cy+c-inset-rr} A {rr},{rr} 0 0 0 {cx+inset+rr},{cy+c-inset} H {cx+c}"
         if rr <= 0:
             return f"M {cx},{cy+c-inset} H {cx+c-inset} V {cy}"
-        return f"M {cx},{cy+c-inset} H {cx+c-inset-rr} A {rr},{rr} 0 0 1 {cx+c-inset},{cy+c-inset-rr} V {cy}"
+        return f"M {cx},{cy+c-inset} H {cx+c-inset-rr} A {rr},{rr} 0 0 0 {cx+c-inset},{cy+c-inset-rr} V {cy}"
 
     if dual_highlight:
         hi_col = "#FFFFFF"
@@ -278,45 +282,60 @@ def build_frame_svg(
   <rect id="thick-hint-right-margin" x="30" y="78" width="8" height="2" fill="#4e9a06"/>
 """
 
+    # Seamless 6-stop Gaussian ease-out curve shared identically by edges and corners
+    base_sh_alpha = (0.20 if is_light else 0.30) if sh > 0 else 0.0
+    def _gauss_stops(peak: float) -> str:
+        pts = [(0, 1.0), (16, 0.62), (34, 0.33), (54, 0.14), (76, 0.035), (100, 0.0)]
+        return "\n      ".join(
+            f'<stop offset="{pct}%" stop-color="#000000" stop-opacity="{peak * mult:.4f}"/>'
+            for pct, mult in pts
+        )
+
+    sh_stops = _gauss_stops(base_sh_alpha)
     sx, sy = x1 + sh, y1 + sh
+    shadow_block = ""
+    if sh > 0:
+        shadow_block = f"""
+  <g id="shadow-center"><rect x="{sx}" y="{sy}" width="{m}" height="{m}" fill="#000000" fill-opacity="0"/></g>
+  <g id="shadow-top"><rect x="{sx}" y="{y1}" width="{m}" height="{sh}" fill="url(#sh-top)"/></g>
+  <g id="shadow-bottom"><rect x="{sx}" y="{sy+m}" width="{m}" height="{sh}" fill="url(#sh-bot)"/></g>
+  <g id="shadow-left"><rect x="{x1}" y="{sy}" width="{sh}" height="{m}" fill="url(#sh-left)"/></g>
+  <g id="shadow-right"><rect x="{sx+m}" y="{sy}" width="{sh}" height="{m}" fill="url(#sh-right)"/></g>
+  <g id="shadow-topleft"><rect x="{x1}" y="{y1}" width="{sh}" height="{sh}" fill="url(#sh-tl)"/></g>
+  <g id="shadow-topright"><rect x="{sx+m}" y="{y1}" width="{sh}" height="{sh}" fill="url(#sh-tr)"/></g>
+  <g id="shadow-bottomleft"><rect x="{x1}" y="{sy+m}" width="{sh}" height="{sh}" fill="url(#sh-bl)"/></g>
+  <g id="shadow-bottomright"><rect x="{sx+m}" y="{sy+m}" width="{sh}" height="{sh}" fill="url(#sh-br)"/></g>
+  <rect id="shadow-hint-top-margin" x="{sx+14}" y="{y1}" width="2" height="{sh}" fill="#ff00ff"/>
+  <rect id="shadow-hint-bottom-margin" x="{sx+14}" y="{sy+m}" width="2" height="{sh}" fill="#ff00ff"/>
+  <rect id="shadow-hint-left-margin" x="{x1}" y="{sy+14}" width="{sh}" height="2" fill="#ff00ff"/>
+  <rect id="shadow-hint-right-margin" x="{sx+m}" y="{sy+14}" width="{sh}" height="2" fill="#ff00ff"/>"""
+
     return f"""<?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" width="240" height="96" viewBox="0 0 240 96">
+<svg xmlns="http://www.w3.org/2000/svg" width="{total_w}" height="{total_h}" viewBox="0 0 {total_w} {total_h}">
   <defs>
     <linearGradient id="sh-top" x1="0" y1="1" x2="0" y2="0">
-      <stop offset="0%" stop-color="#000000" stop-opacity="0.34"/>
-      <stop offset="55%" stop-color="#000000" stop-opacity="0.10"/>
-      <stop offset="100%" stop-color="#000000" stop-opacity="0"/>
+      {sh_stops}
     </linearGradient>
     <linearGradient id="sh-bot" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="#000000" stop-opacity="0.44"/>
-      <stop offset="55%" stop-color="#000000" stop-opacity="0.14"/>
-      <stop offset="100%" stop-color="#000000" stop-opacity="0"/>
+      {sh_stops}
     </linearGradient>
     <linearGradient id="sh-left" x1="1" y1="0" x2="0" y2="0">
-      <stop offset="0%" stop-color="#000000" stop-opacity="0.36"/>
-      <stop offset="55%" stop-color="#000000" stop-opacity="0.11"/>
-      <stop offset="100%" stop-color="#000000" stop-opacity="0"/>
+      {sh_stops}
     </linearGradient>
     <linearGradient id="sh-right" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0%" stop-color="#000000" stop-opacity="0.36"/>
-      <stop offset="55%" stop-color="#000000" stop-opacity="0.11"/>
-      <stop offset="100%" stop-color="#000000" stop-opacity="0"/>
+      {sh_stops}
     </linearGradient>
     <radialGradient id="sh-tl" cx="1" cy="1" r="1">
-      <stop offset="0%" stop-color="#000000" stop-opacity="0.34"/>
-      <stop offset="100%" stop-color="#000000" stop-opacity="0"/>
+      {sh_stops}
     </radialGradient>
     <radialGradient id="sh-tr" cx="0" cy="1" r="1">
-      <stop offset="0%" stop-color="#000000" stop-opacity="0.34"/>
-      <stop offset="100%" stop-color="#000000" stop-opacity="0"/>
+      {sh_stops}
     </radialGradient>
     <radialGradient id="sh-bl" cx="1" cy="0" r="1">
-      <stop offset="0%" stop-color="#000000" stop-opacity="0.42"/>
-      <stop offset="100%" stop-color="#000000" stop-opacity="0"/>
+      {sh_stops}
     </radialGradient>
     <radialGradient id="sh-br" cx="0" cy="0" r="1">
-      <stop offset="0%" stop-color="#000000" stop-opacity="0.42"/>
-      <stop offset="100%" stop-color="#000000" stop-opacity="0"/>
+      {sh_stops}
     </radialGradient>
   </defs>
 
@@ -371,20 +390,7 @@ def build_frame_svg(
   <rect id="hint-left-margin" x="{x0}" y="{y0+c+14}" width="{margin}" height="2" fill="#4e9a06"/>
   <rect id="hint-right-margin" x="{x0+2*c+m-margin}" y="{y0+c+14}" width="{margin}" height="2" fill="#4e9a06"/>
   {thick_section}
-
-  <g id="shadow-center"><rect x="{sx}" y="{sy}" width="{m}" height="{m}" fill="#000000" fill-opacity="0"/></g>
-  <g id="shadow-top"><rect x="{sx}" y="{y1}" width="{m}" height="{sh}" fill="url(#sh-top)"/></g>
-  <g id="shadow-bottom"><rect x="{sx}" y="{sy+m}" width="{m}" height="{sh}" fill="url(#sh-bot)"/></g>
-  <g id="shadow-left"><rect x="{x1}" y="{sy}" width="{sh}" height="{m}" fill="url(#sh-left)"/></g>
-  <g id="shadow-right"><rect x="{sx+m}" y="{sy}" width="{sh}" height="{m}" fill="url(#sh-right)"/></g>
-  <g id="shadow-topleft"><rect x="{x1}" y="{y1}" width="{sh}" height="{sh}" fill="url(#sh-tl)"/></g>
-  <g id="shadow-topright"><rect x="{sx+m}" y="{y1}" width="{sh}" height="{sh}" fill="url(#sh-tr)"/></g>
-  <g id="shadow-bottomleft"><rect x="{x1}" y="{sy+m}" width="{sh}" height="{sh}" fill="url(#sh-bl)"/></g>
-  <g id="shadow-bottomright"><rect x="{sx+m}" y="{sy+m}" width="{sh}" height="{sh}" fill="url(#sh-br)"/></g>
-  <rect id="shadow-hint-top-margin" x="{sx+14}" y="{y1}" width="2" height="{sh}" fill="#ff00ff"/>
-  <rect id="shadow-hint-bottom-margin" x="{sx+14}" y="{sy+m}" width="2" height="{sh}" fill="#ff00ff"/>
-  <rect id="shadow-hint-left-margin" x="{x1}" y="{sy+14}" width="{sh}" height="2" fill="#ff00ff"/>
-  <rect id="shadow-hint-right-margin" x="{sx+m}" y="{sy+14}" width="{sh}" height="2" fill="#ff00ff"/>
+  {shadow_block}
 
   <rect id="mask-center" x="{x2+c}" y="{y2+c}" width="{m}" height="{m}" fill="#000000"/>
   <rect id="mask-top" x="{x2+c}" y="{y2}" width="{m}" height="{c}" fill="#000000"/>
@@ -400,15 +406,17 @@ def build_frame_svg(
 
 
 def build_switch_svg(spec: ThemeSpec) -> str:
-    on_bg = blend_hex(spec.accent_secondary, "#93C5FD", 0.32) if spec.toggle_radio_style != "Filled pill" else spec.accent_primary
-    off_bg = "#090B0E" if spec.toggle_radio_style != "Filled pill" else spec.elevated_bg
-    border = spec.accent_primary
+    is_light = spec.polarity == "Light"
+    on_bg = (spec.accent_primary if is_light else blend_hex(spec.accent_secondary, "#93C5FD", 0.32)) if spec.toggle_radio_style != "Filled pill" else spec.accent_primary
+    off_bg = ("#E2E5EA" if is_light else "#090B0E") if spec.toggle_radio_style != "Filled pill" else ("#E2E5EA" if is_light else spec.elevated_bg)
+    border = spec.accent_secondary if is_light else spec.accent_primary
+    off_border = "#B8BFC9" if is_light else spec.accent_primary
     sw = "1.6" if spec.toggle_radio_style != "Filled pill" else "0"
     rad = 3 if spec.toggle_radio_style == "Rounded-square outlined" else 9
     irad = max(1.0, rad - 0.8)
 
-    def track_row(prefix: str, y: int, bg: str) -> str:
-        stroke_attr = f'stroke="{border}" stroke-width="{sw}"' if sw != "0" else 'stroke="none"'
+    def track_row(prefix: str, y: int, bg: str, stroke_col: str) -> str:
+        stroke_attr = f'stroke="{stroke_col}" stroke-width="{sw}"' if sw != "0" else 'stroke="none"'
         return f"""
   <g id="{prefix}-left">
     <path d="M {10+rad},{y} H 20 V {y+20} H {10+rad} A {rad},{rad} 0 0 1 10,{y+20-rad} V {y+rad} A {rad},{rad} 0 0 1 {10+rad},{y} Z" fill="{bg}"/>
@@ -428,19 +436,19 @@ def build_switch_svg(spec: ThemeSpec) -> str:
 <svg xmlns="http://www.w3.org/2000/svg" width="96" height="80" viewBox="0 0 96 80">
   <rect id="hint-stretch-borders" x="2" y="2" width="4" height="4" fill="#4e9a06"/>
   <rect id="hint-bar-size" x="10" y="10" width="38" height="20" fill="#4e9a06" fill-opacity="0.3"/>
-  {track_row("active", 10, on_bg)}
-  {track_row("inactive", 38, off_bg)}
+  {track_row("active", 10, on_bg, border)}
+  {track_row("inactive", 38, off_bg, off_border)}
   <g id="handle">
     <rect x="56" y="10" width="20" height="20" fill="none"/>
-    <circle cx="66" cy="20" r="6" fill="{spec.selection_fg}" stroke="#000000" stroke-opacity="0.22" stroke-width="0.8"/>
+    <circle cx="66" cy="20" r="6" fill="#FFFFFF" stroke="#000000" stroke-opacity="0.22" stroke-width="0.8"/>
   </g>
   <g id="handle-hover">
     <rect x="56" y="34" width="20" height="20" fill="none"/>
-    <circle cx="66" cy="44" r="6.5" fill="{spec.selection_fg}" stroke="{spec.accent_secondary}" stroke-width="1.2"/>
+    <circle cx="66" cy="44" r="6.5" fill="#FFFFFF" stroke="{spec.accent_secondary}" stroke-width="1.2"/>
   </g>
   <g id="handle-pressed">
     <rect x="56" y="58" width="20" height="20" fill="none"/>
-    <circle cx="66" cy="68" r="6.2" fill="{spec.text_primary}" stroke="{spec.accent_primary}" stroke-width="1.2"/>
+    <circle cx="66" cy="68" r="6.2" fill="#F8FAFC" stroke="{spec.accent_primary}" stroke-width="1.2"/>
   </g>
   <g id="handle-focus">
     <rect x="76" y="10" width="20" height="20" fill="none"/>
@@ -541,12 +549,27 @@ def build_slider_svg(spec: ThemeSpec) -> str:
 # ---------------------------------------------------------------------------
 # 3. Aurorae Window Decoration
 # ---------------------------------------------------------------------------
+def _aurorae_shadow_metrics(spec: ThemeSpec) -> Tuple[int, int, int, int, float, float]:
+    """Return (pad_left, pad_right, pad_top, pad_bottom, active_alpha, inactive_alpha)."""
+    table = {
+        "None":   (0,  0,  0,  0,  0.00, 0.00),
+        "Small":  (14, 14, 10, 18, 0.24, 0.11),
+        "Medium": (22, 22, 14, 28, 0.30, 0.14),
+        "Large":  (30, 30, 18, 38, 0.36, 0.17),
+    }
+    ps_l, ps_r, ps_t, ps_b, a_act, a_inact = table.get(spec.shadow_size, table["Medium"])
+    if spec.polarity == "Light":
+        a_act *= 0.78
+        a_inact *= 0.78
+    return ps_l, ps_r, ps_t, ps_b, a_act, a_inact
+
+
 def build_aurorae_decoration_svg(spec: ThemeSpec) -> str:
     tb_h = max(24, min(44, int(spec.titlebar_height)))
     rt = max(0, min(14, int(spec.radius_window_top)))
     rb = max(0, min(14, int(spec.radius_window_bottom)))
     edge = max(4, rt + 1, rb + 1)
-    ps_l, ps_r, ps_t, ps_b = 12, 12, 8, 12
+    ps_l, ps_r, ps_t, ps_b, act_sh_alpha, inact_sh_alpha = _aurorae_shadow_metrics(spec)
     lw = ps_l + edge
     rw = ps_r + edge
     th = ps_t + tb_h
@@ -558,34 +581,153 @@ def build_aurorae_decoration_svg(spec: ThemeSpec) -> str:
     win_op = max(0.45, min(1.0, spec.window_opacity / 100.0))
     border_col = spec.accent_primary if spec.window_border_style == "Accent Active" else spec.border_color
     inact_border = blend_hex(spec.border_color, spec.window_bg, 0.35)
+    has_divider = spec.header_divider != "Seamless"
+    div_op = 0.85 if spec.header_divider == "Clear contrast" else 0.55
 
-    def deco_block(prefix: str, ox: int, oy: int, tb_hex: str, top_op: float, bd_hex: str) -> str:
+    def _shadow_layers(peak_alpha: float, spread_scale: float = 1.0) -> List[Tuple[float, float]]:
+        """Compute (fraction_of_padding, per_layer_alpha) pairs whose alpha-over stack produces
+        a smooth Gaussian drop shadow (peak_alpha * (1 - u)^2.4) with zero banding."""
+        if peak_alpha <= 0.001 or (ps_l == 0 and ps_r == 0 and ps_t == 0 and ps_b == 0):
+            return []
+        n = 14
+        layers: List[Tuple[float, float]] = []
+        # Build from outermost (k=n) inward (k=1) so target cumulative alpha at layer k is T(f_k)
+        prev_cum = 0.0
+        for k in range(n, 0, -1):
+            u = (k - 0.5) / n  # normalized distance from window edge (1 = outer edge, 0 = window edge)
+            target_cum = peak_alpha * ((1.0 - u) ** 2.4)
+            if target_cum <= prev_cum:
+                continue
+            # Solve: 1 - (1 - prev_cum)*(1 - layer_a) = target_cum
+            layer_a = (target_cum - prev_cum) / max(1e-6, 1.0 - prev_cum)
+            prev_cum = target_cum
+            frac = (k / n) * spread_scale
+            layers.append((frac, layer_a))
+        return layers
+
+    def _corner_shadow_paths(ox: int, oy: int, kind: str, layers: List[Tuple[float, float]]) -> str:
+        """Pure-exterior C1-continuous rounded corner shadow shells (zero overlap with translucent window)."""
+        out: List[str] = []
+        for frac, la in layers:
+            el = ps_l * frac
+            er = ps_r * frac
+            et = ps_t * frac
+            eb = ps_b * frac
+            if kind == "tl":
+                wx, wy = ox + ps_l, oy + ps_t
+                if rt > 0:
+                    d = (
+                        f"M {wx:.2f},{oy+th:.2f} "
+                        f"H {wx-el:.2f} V {wy+rt:.2f} "
+                        f"A {rt+el:.2f},{rt+et:.2f} 0 0 1 {wx+rt:.2f},{wy-et:.2f} "
+                        f"H {ox+lw:.2f} V {wy:.2f} H {wx+rt:.2f} "
+                        f"A {rt:.2f},{rt:.2f} 0 0 0 {wx:.2f},{wy+rt:.2f} Z"
+                    )
+                else:
+                    d = (
+                        f"M {wx:.2f},{oy+th:.2f} H {wx-el:.2f} V {wy:.2f} "
+                        f"A {el:.2f},{et:.2f} 0 0 1 {wx:.2f},{wy-et:.2f} "
+                        f"H {ox+lw:.2f} V {wy:.2f} H {wx:.2f} Z"
+                    )
+            elif kind == "tr":
+                wx = ox + lw + cw + edge
+                wy = oy + ps_t
+                if rt > 0:
+                    d = (
+                        f"M {ox+lw+cw:.2f},{wy:.2f} V {wy-et:.2f} H {wx-rt:.2f} "
+                        f"A {rt+er:.2f},{rt+et:.2f} 0 0 1 {wx+er:.2f},{wy+rt:.2f} "
+                        f"V {oy+th:.2f} H {wx:.2f} V {wy+rt:.2f} "
+                        f"A {rt:.2f},{rt:.2f} 0 0 0 {wx-rt:.2f},{wy:.2f} Z"
+                    )
+                else:
+                    d = (
+                        f"M {ox+lw+cw:.2f},{wy:.2f} V {wy-et:.2f} H {wx:.2f} "
+                        f"A {er:.2f},{et:.2f} 0 0 1 {wx+er:.2f},{wy:.2f} "
+                        f"V {oy+th:.2f} H {wx:.2f} V {wy:.2f} Z"
+                    )
+            elif kind == "bl":
+                wx = ox + ps_l
+                wy = oy + th + ch + edge
+                if rb > 0:
+                    d = (
+                        f"M {wx:.2f},{oy+th+ch:.2f} H {wx-el:.2f} V {wy-rb:.2f} "
+                        f"A {rb+el:.2f},{rb+eb:.2f} 0 0 0 {wx+rb:.2f},{wy+eb:.2f} "
+                        f"H {ox+lw:.2f} V {wy:.2f} H {wx+rb:.2f} "
+                        f"A {rb:.2f},{rb:.2f} 0 0 1 {wx:.2f},{wy-rb:.2f} Z"
+                    )
+                else:
+                    d = (
+                        f"M {wx:.2f},{oy+th+ch:.2f} H {wx-el:.2f} V {wy:.2f} "
+                        f"A {el:.2f},{eb:.2f} 0 0 0 {wx:.2f},{wy+eb:.2f} "
+                        f"H {ox+lw:.2f} V {wy:.2f} H {wx:.2f} Z"
+                    )
+            else:  # br
+                wx = ox + lw + cw + edge
+                wy = oy + th + ch + edge
+                if rb > 0:
+                    d = (
+                        f"M {ox+lw+cw:.2f},{wy:.2f} V {wy+eb:.2f} H {wx-rb:.2f} "
+                        f"A {rb+er:.2f},{rb+eb:.2f} 0 0 0 {wx+er:.2f},{wy-rb:.2f} "
+                        f"V {oy+th+ch:.2f} H {wx:.2f} V {wy-rb:.2f} "
+                        f"A {rb:.2f},{rb:.2f} 0 0 1 {wx-rb:.2f},{wy:.2f} Z"
+                    )
+                else:
+                    d = (
+                        f"M {ox+lw+cw:.2f},{wy:.2f} V {wy+eb:.2f} H {wx:.2f} "
+                        f"A {er:.2f},{eb:.2f} 0 0 0 {wx+er:.2f},{wy:.2f} "
+                        f"V {oy+th+ch:.2f} H {wx:.2f} V {wy:.2f} Z"
+                    )
+            out.append(f'<path d="{d}" fill="#000000" fill-opacity="{la:.4f}"/>')
+        return "\n    ".join(out)
+
+    def _edge_shadow_rects(ox: int, oy: int, side: str, layers: List[Tuple[float, float]]) -> str:
+        out: List[str] = []
+        for frac, la in layers:
+            if side == "top" and ps_t > 0:
+                et = ps_t * frac
+                out.append(f'<rect x="{ox+lw}" y="{oy+ps_t-et:.2f}" width="{cw}" height="{et:.2f}" fill="#000000" fill-opacity="{la:.4f}"/>')
+            elif side == "bottom" and ps_b > 0:
+                eb = ps_b * frac
+                out.append(f'<rect x="{ox+lw}" y="{oy+th+ch+edge}" width="{cw}" height="{eb:.2f}" fill="#000000" fill-opacity="{la:.4f}"/>')
+            elif side == "left" and ps_l > 0:
+                el = ps_l * frac
+                out.append(f'<rect x="{ox+ps_l-el:.2f}" y="{oy+th}" width="{el:.2f}" height="{ch}" fill="#000000" fill-opacity="{la:.4f}"/>')
+            elif side == "right" and ps_r > 0:
+                er = ps_r * frac
+                out.append(f'<rect x="{ox+lw+cw+edge}" y="{oy+th}" width="{er:.2f}" height="{ch}" fill="#000000" fill-opacity="{la:.4f}"/>')
+        return "\n    ".join(out)
+
+    def deco_block(prefix: str, ox: int, oy: int, tb_hex: str, top_op: float, bd_hex: str, sh_alpha: float, spread_scale: float) -> str:
+        layers = _shadow_layers(sh_alpha, spread_scale=spread_scale)
+        div_tl = f'<rect x="{ox+ps_l+1}" y="{oy+th-1}" width="{max(0, edge-1)}" height="1" fill="{bd_hex}" fill-opacity="{div_op:.2f}"/>' if has_divider else ""
+        div_t  = f'<rect x="{ox+lw}" y="{oy+th-1}" width="{cw}" height="1" fill="{bd_hex}" fill-opacity="{div_op:.2f}"/>' if has_divider else ""
+        div_tr = f'<rect x="{ox+lw+cw}" y="{oy+th-1}" width="{max(0, edge-1)}" height="1" fill="{bd_hex}" fill-opacity="{div_op:.2f}"/>' if has_divider else ""
         return f"""
   <g id="{prefix}-topleft">
     <rect x="{ox}" y="{oy}" width="{lw}" height="{th}" fill="none"/>
-    <rect x="{ox}" y="{oy}" width="{ps_l}" height="{th}" fill="url(#dsh-l)"/>
-    <rect x="{ox+ps_l}" y="{oy}" width="{edge}" height="{ps_t}" fill="url(#dsh-t)"/>
+    {_corner_shadow_paths(ox, oy, "tl", layers)}
     <path d="M {ox+ps_l+rt},{oy+ps_t} H {ox+lw} V {oy+th} H {ox+ps_l} V {oy+ps_t+rt} A {rt},{rt} 0 0 1 {ox+ps_l+rt},{oy+ps_t} Z" fill="{tb_hex}" fill-opacity="{top_op:.2f}"/>
     <path d="M {ox+ps_l+0.5},{oy+th} V {oy+ps_t+rt} A {max(0.1,rt-0.5)},{max(0.1,rt-0.5)} 0 0 1 {ox+ps_l+rt},{oy+ps_t+0.5} H {ox+lw}" fill="none" stroke="{bd_hex}" stroke-width="1"/>
+    {div_tl}
   </g>
   <g id="{prefix}-top">
     <rect x="{ox+lw}" y="{oy}" width="{cw}" height="{th}" fill="none"/>
-    <rect x="{ox+lw}" y="{oy}" width="{cw}" height="{ps_t}" fill="url(#dsh-t)"/>
+    {_edge_shadow_rects(ox, oy, "top", layers)}
     <rect x="{ox+lw}" y="{oy+ps_t}" width="{cw}" height="{tb_h}" fill="{tb_hex}" fill-opacity="{top_op:.2f}"/>
     <rect x="{ox+lw}" y="{oy+ps_t}" width="{cw}" height="1" fill="{bd_hex}"/>
-    <rect x="{ox+lw}" y="{oy+ps_t+1}" width="{cw}" height="1" fill="#FFFFFF" fill-opacity="0.10"/>
-    <rect x="{ox+lw}" y="{oy+th-1}" width="{cw}" height="1" fill="{bd_hex}" fill-opacity="0.65"/>
+    <rect x="{ox+lw}" y="{oy+ps_t+1}" width="{cw}" height="1" fill="#FFFFFF" fill-opacity="0.14"/>
+    {div_t}
   </g>
   <g id="{prefix}-topright">
     <rect x="{ox+lw+cw}" y="{oy}" width="{rw}" height="{th}" fill="none"/>
-    <rect x="{ox+lw+cw+edge}" y="{oy}" width="{ps_r}" height="{th}" fill="url(#dsh-r)"/>
-    <rect x="{ox+lw+cw}" y="{oy}" width="{edge}" height="{ps_t}" fill="url(#dsh-t)"/>
+    {_corner_shadow_paths(ox, oy, "tr", layers)}
     <path d="M {ox+lw+cw},{oy+ps_t} H {ox+lw+cw+edge-rt} A {rt},{rt} 0 0 1 {ox+lw+cw+edge},{oy+ps_t+rt} V {oy+th} H {ox+lw+cw} Z" fill="{tb_hex}" fill-opacity="{top_op:.2f}"/>
     <path d="M {ox+lw+cw},{oy+ps_t+0.5} H {ox+lw+cw+edge-rt} A {max(0.1,rt-0.5)},{max(0.1,rt-0.5)} 0 0 1 {ox+lw+cw+edge-0.5},{oy+ps_t+rt} V {oy+th}" fill="none" stroke="{bd_hex}" stroke-width="1"/>
+    {div_tr}
   </g>
   <g id="{prefix}-left">
     <rect x="{ox}" y="{oy+th}" width="{lw}" height="{ch}" fill="none"/>
-    <rect x="{ox}" y="{oy+th}" width="{ps_l}" height="{ch}" fill="url(#dsh-l)"/>
+    {_edge_shadow_rects(ox, oy, "left", layers)}
     <rect x="{ox+ps_l}" y="{oy+th}" width="{edge}" height="{ch}" fill="{spec.window_bg}" fill-opacity="{win_op:.2f}"/>
     <rect x="{ox+ps_l}" y="{oy+th}" width="1" height="{ch}" fill="{bd_hex}"/>
   </g>
@@ -594,32 +736,36 @@ def build_aurorae_decoration_svg(spec: ThemeSpec) -> str:
   </g>
   <g id="{prefix}-right">
     <rect x="{ox+lw+cw}" y="{oy+th}" width="{rw}" height="{ch}" fill="none"/>
-    <rect x="{ox+lw+cw+edge}" y="{oy+th}" width="{ps_r}" height="{ch}" fill="url(#dsh-r)"/>
+    {_edge_shadow_rects(ox, oy, "right", layers)}
     <rect x="{ox+lw+cw}" y="{oy+th}" width="{edge}" height="{ch}" fill="{spec.window_bg}" fill-opacity="{win_op:.2f}"/>
     <rect x="{ox+lw+cw+edge-1}" y="{oy+th}" width="1" height="{ch}" fill="{bd_hex}"/>
   </g>
   <g id="{prefix}-bottomleft">
     <rect x="{ox}" y="{oy+th+ch}" width="{lw}" height="{bh}" fill="none"/>
-    <rect x="{ox}" y="{oy+th+ch}" width="{ps_l}" height="{edge}" fill="url(#dsh-l)"/>
-    <rect x="{ox+ps_l}" y="{oy+th+ch+edge}" width="{edge}" height="{ps_b}" fill="url(#dsh-b)"/>
+    {_corner_shadow_paths(ox, oy, "bl", layers)}
     <path d="M {ox+ps_l},{oy+th+ch} H {ox+lw} V {oy+th+ch+edge} H {ox+ps_l+rb} A {rb},{rb} 0 0 1 {ox+ps_l},{oy+th+ch+edge-rb} Z" fill="{spec.window_bg}" fill-opacity="{win_op:.2f}"/>
     <path d="M {ox+ps_l+0.5},{oy+th+ch} V {oy+th+ch+edge-rb} A {max(0.1,rb-0.5)},{max(0.1,rb-0.5)} 0 0 0 {ox+ps_l+rb},{oy+th+ch+edge-0.5} H {ox+lw}" fill="none" stroke="{bd_hex}" stroke-width="1"/>
   </g>
   <g id="{prefix}-bottom">
     <rect x="{ox+lw}" y="{oy+th+ch}" width="{cw}" height="{bh}" fill="none"/>
-    <rect x="{ox+lw}" y="{oy+th+ch+edge}" width="{cw}" height="{ps_b}" fill="url(#dsh-b)"/>
+    {_edge_shadow_rects(ox, oy, "bottom", layers)}
     <rect x="{ox+lw}" y="{oy+th+ch}" width="{cw}" height="{edge}" fill="{spec.window_bg}" fill-opacity="{win_op:.2f}"/>
     <rect x="{ox+lw}" y="{oy+th+ch+edge-1}" width="{cw}" height="1" fill="{bd_hex}"/>
   </g>
   <g id="{prefix}-bottomright">
     <rect x="{ox+lw+cw}" y="{oy+th+ch}" width="{rw}" height="{bh}" fill="none"/>
-    <rect x="{ox+lw+cw+edge}" y="{oy+th+ch}" width="{ps_r}" height="{edge}" fill="url(#dsh-r)"/>
-    <rect x="{ox+lw+cw}" y="{oy+th+ch+edge}" width="{edge}" height="{ps_b}" fill="url(#dsh-b)"/>
+    {_corner_shadow_paths(ox, oy, "br", layers)}
     <path d="M {ox+lw+cw},{oy+th+ch} H {ox+lw+cw+edge} V {oy+th+ch+edge-rb} A {rb},{rb} 0 0 1 {ox+lw+cw+edge-rb},{oy+th+ch+edge} H {ox+lw+cw} Z" fill="{spec.window_bg}" fill-opacity="{win_op:.2f}"/>
     <path d="M {ox+lw+cw},{oy+th+ch+edge-0.5} H {ox+lw+cw+edge-rb} A {max(0.1,rb-0.5)},{max(0.1,rb-0.5)} 0 0 0 {ox+lw+cw+edge-0.5},{oy+th+ch+edge-rb} V {oy+th+ch}" fill="none" stroke="{bd_hex}" stroke-width="1"/>
   </g>"""
 
-    mx, my = 220, 10
+    block_w = lw + cw + rw
+    ox1 = 10
+    ox2 = ox1 + block_w + 16
+    mx = ox2 + block_w + 16
+    my = 10
+    svg_w = mx + block_w + 12
+
     mask_block = f"""
   <g id="mask-topleft"><rect x="{mx}" y="{my}" width="{lw}" height="{th}" fill="none"/><path d="M {mx+ps_l+rt},{my+ps_t} H {mx+lw} V {my+th} H {mx+ps_l} V {my+ps_t+rt} A {rt},{rt} 0 0 1 {mx+ps_l+rt},{my+ps_t} Z" fill="#000000"/></g>
   <g id="mask-top"><rect x="{mx+lw}" y="{my}" width="{cw}" height="{th}" fill="none"/><rect x="{mx+lw}" y="{my+ps_t}" width="{cw}" height="{tb_h}" fill="#000000"/></g>
@@ -631,17 +777,11 @@ def build_aurorae_decoration_svg(spec: ThemeSpec) -> str:
   <g id="mask-bottom"><rect x="{mx+lw}" y="{my+th+ch}" width="{cw}" height="{bh}" fill="none"/><rect x="{mx+lw}" y="{my+th+ch}" width="{cw}" height="{edge}" fill="#000000"/></g>
   <g id="mask-bottomright"><rect x="{mx+lw+cw}" y="{my+th+ch}" width="{rw}" height="{bh}" fill="none"/><path d="M {mx+lw+cw},{my+th+ch} H {mx+lw+cw+edge} V {my+th+ch+edge-rb} A {rb},{rb} 0 0 1 {mx+lw+cw+edge-rb},{my+th+ch+edge} H {mx+lw+cw} Z" fill="#000000"/></g>"""
 
-    max_y = th + ch + bh + 28
+    max_y = 10 + th + ch + bh + 18
     return f"""<?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" width="330" height="{max_y + tb_h + 20}" viewBox="0 0 330 {max_y + tb_h + 20}">
-  <defs>
-    <linearGradient id="dsh-t" x1="0" y1="1" x2="0" y2="0"><stop offset="0%" stop-color="#000000" stop-opacity="0.32"/><stop offset="100%" stop-color="#000000" stop-opacity="0"/></linearGradient>
-    <linearGradient id="dsh-b" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#000000" stop-opacity="0.48"/><stop offset="100%" stop-color="#000000" stop-opacity="0"/></linearGradient>
-    <linearGradient id="dsh-l" x1="1" y1="0" x2="0" y2="0"><stop offset="0%" stop-color="#000000" stop-opacity="0.38"/><stop offset="100%" stop-color="#000000" stop-opacity="0"/></linearGradient>
-    <linearGradient id="dsh-r" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="#000000" stop-opacity="0.38"/><stop offset="100%" stop-color="#000000" stop-opacity="0"/></linearGradient>
-  </defs>
-  {deco_block("decoration", 10, 10, spec.header_bg, tb_op, border_col)}
-  {deco_block("decoration-inactive", 115, 10, spec.inactive_header_bg, inact_tb_op, inact_border)}
+<svg xmlns="http://www.w3.org/2000/svg" width="{svg_w}" height="{max_y + tb_h + 16}" viewBox="0 0 {svg_w} {max_y + tb_h + 16}">
+  {deco_block("decoration", ox1, 10, spec.header_bg, tb_op, border_col, act_sh_alpha, 1.0)}
+  {deco_block("decoration-inactive", ox2, 10, spec.inactive_header_bg, inact_tb_op, inact_border, inact_sh_alpha, 0.72)}
   {mask_block}
   <g id="decoration-maximized-center">
     <rect x="10" y="{max_y}" width="60" height="{tb_h}" fill="{spec.header_bg}" fill-opacity="{min(1.0, tb_op + 0.12):.2f}"/>
@@ -659,9 +799,11 @@ def build_aurorae_button_svg(spec: ThemeSpec, kind: str) -> str:
     tb_h = max(24, min(44, int(spec.titlebar_height)))
     hdr_fg = best_text_on(spec.header_bg, "#F8FAFC", "#0F172A")
     is_win11 = spec.win_btn_style == "Windows 11 (Fluent)"
+    is_themed_sq = spec.win_btn_style == "Themed geometric (Squares + X)"
+    is_fluent_geom = is_win11 or is_themed_sq
     is_traffic = spec.win_btn_style.startswith("Traffic lights")
-    w = 42 if is_win11 else max(22, int(spec.win_btn_size) + 8)
-    h = tb_h if is_win11 else max(22, int(spec.win_btn_size) + 8)
+    w = 42 if is_fluent_geom else max(22, int(spec.win_btn_size) + 8)
+    h = tb_h if is_fluent_geom else max(22, int(spec.win_btn_size) + 8)
 
     col_map = {
         "close": spec.win_btn_close_color,
@@ -673,6 +815,36 @@ def build_aurorae_button_svg(spec: ThemeSpec, kind: str) -> str:
     pressed_col = blend_hex(btn_col, "#000000", 0.20)
 
     def glyph(cx: float, cy: float, col: str, op: float = 0.95) -> str:
+        if is_themed_sq:
+            if kind == "minimize":
+                # Small themed square
+                sq = 5.6
+                return (
+                    f'<rect x="{cx - sq/2:.2f}" y="{cy - sq/2:.2f}" width="{sq:.2f}" height="{sq:.2f}" '
+                    f'rx="1.2" fill="{col}" fill-opacity="{min(1.0, op * 0.88):.2f}" '
+                    f'stroke="{col}" stroke-opacity="{op:.2f}" stroke-width="1.3"/>'
+                )
+            if kind in ("maximize", "restore"):
+                # Bigger themed square (with subtle inner glass highlight on restore)
+                sq = 10.8
+                base = (
+                    f'<rect x="{cx - sq/2:.2f}" y="{cy - sq/2:.2f}" width="{sq:.2f}" height="{sq:.2f}" '
+                    f'rx="2.0" fill="{col}" fill-opacity="{op * 0.22:.2f}" '
+                    f'stroke="{col}" stroke-opacity="{op:.2f}" stroke-width="1.8"/>'
+                )
+                if kind == "restore":
+                    inner = 5.4
+                    base += (
+                        f'<rect x="{cx - inner/2:.2f}" y="{cy - inner/2:.2f}" width="{inner:.2f}" height="{inner:.2f}" '
+                        f'rx="1.0" fill="none" stroke="{col}" stroke-opacity="{op * 0.72:.2f}" stroke-width="1.1"/>'
+                    )
+                return base
+            if kind == "close":
+                s_x = f'stroke="{col}" stroke-opacity="{op:.2f}" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" fill="none"'
+                return (
+                    f'<line x1="{cx-4.8:.2f}" y1="{cy-4.8:.2f}" x2="{cx+4.8:.2f}" y2="{cy+4.8:.2f}" {s_x}/>'
+                    f'<line x1="{cx+4.8:.2f}" y1="{cy-4.8:.2f}" x2="{cx-4.8:.2f}" y2="{cy+4.8:.2f}" {s_x}/>'
+                )
         s = f'stroke="{col}" stroke-opacity="{op:.2f}" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" fill="none"'
         if kind == "close":
             return f'<line x1="{cx-4.5}" y1="{cy-4.5}" x2="{cx+4.5}" y2="{cy+4.5}" {s}/><line x1="{cx+4.5}" y1="{cy-4.5}" x2="{cx-4.5}" y2="{cy+4.5}" {s}/>'
@@ -716,6 +888,17 @@ def build_aurorae_button_svg(spec: ThemeSpec, kind: str) -> str:
             parts.append(f'<circle cx="{cx}" cy="{cy}" r="{rad:.1f}" fill="{fill_c}" fill-opacity="{op:.2f}"/>')
             if is_hov or is_prs:
                 parts.append(glyph(cx, cy, "#FFFFFF", 0.95))
+        elif is_themed_sq:
+            if is_hov:
+                bg = btn_col
+                op = 0.96 if kind == "close" else 0.20
+                parts.append(f'<rect x="{x}" y="{y}" width="{w}" height="{h}" fill="{bg}" fill-opacity="{op:.2f}"/>')
+            elif is_prs:
+                bg = pressed_col if kind == "close" else btn_col
+                op = 0.98 if kind == "close" else 0.34
+                parts.append(f'<rect x="{x}" y="{y}" width="{w}" height="{h}" fill="{bg}" fill-opacity="{op:.2f}"/>')
+            fg = "#FFFFFF" if ((is_hov or is_prs) and kind == "close") else btn_col
+            parts.append(glyph(cx, cy, fg, 0.48 if is_dim else 0.98))
         elif is_win11:
             if is_hov:
                 bg = btn_col if kind == "close" else "#FFFFFF"
@@ -748,9 +931,10 @@ def build_aurorae_button_svg(spec: ThemeSpec, kind: str) -> str:
 def build_aurorae_rc(spec: ThemeSpec) -> str:
     tb_h = max(24, min(44, int(spec.titlebar_height)))
     edge = max(4, int(spec.radius_window_top) + 1, int(spec.radius_window_bottom) + 1)
+    ps_l, ps_r, ps_t, ps_b, _, _ = _aurorae_shadow_metrics(spec)
     hdr_fg = best_text_on(spec.header_bg, "#F8FAFC", "#0F172A")
     inact_fg = spec.text_muted
-    is_win11 = spec.win_btn_style == "Windows 11 (Fluent)"
+    is_win11 = spec.win_btn_style in ("Windows 11 (Fluent)", "Themed geometric (Squares + X)")
     btn_w = 42 if is_win11 else max(22, int(spec.win_btn_size) + 8)
     btn_h = tb_h if is_win11 else max(22, int(spec.win_btn_size) + 8)
     btn_top = 0 if is_win11 else max(0, (tb_h - btn_h) // 2)
@@ -803,10 +987,10 @@ ButtonSpacing={btn_spacing}
 ButtonMarginTop={btn_top}
 ButtonMarginTopMaximized={btn_top}
 ExplicitButtonSpacer=0
-PaddingLeft=12
-PaddingRight=12
-PaddingTop=8
-PaddingBottom=12
+PaddingLeft={ps_l}
+PaddingRight={ps_r}
+PaddingTop={ps_t}
+PaddingBottom={ps_b}
 """
 
 
@@ -823,10 +1007,12 @@ def build_union_override_css(spec: ThemeSpec) -> Tuple[str, str]:
   <line x1="14.6" y1="4.5" x2="14.6" y2="15.5" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round"/>
 </svg>
 """
-    on_bg = blend_hex(spec.accent_secondary, "#93C5FD", 0.32) if spec.toggle_radio_style != "Filled pill" else spec.accent_primary
-    off_bg = "#090B0E" if spec.toggle_radio_style != "Filled pill" else spec.elevated_bg
+    is_light = spec.polarity == "Light"
+    on_bg = (spec.accent_primary if is_light else blend_hex(spec.accent_secondary, "#93C5FD", 0.32)) if spec.toggle_radio_style != "Filled pill" else spec.accent_primary
+    off_bg = ("#E2E5EA" if is_light else "#090B0E") if spec.toggle_radio_style != "Filled pill" else ("#E2E5EA" if is_light else spec.elevated_bg)
+    off_border = "#B8BFC9" if is_light else spec.accent_primary
     sw_rad = 3 if spec.toggle_radio_style == "Rounded-square outlined" else 10
-    sw_border = f"2px solid {spec.accent_primary}" if spec.toggle_radio_style != "Filled pill" else "none"
+    sw_border = f"2px solid {off_border}" if spec.toggle_radio_style != "Filled pill" else "none"
     tr_h = max(4, min(14, int(spec.slider_track_height)))
     cap_rad = 10 if spec.slider_thumb_style == "Circle" else 2
     cap_img = f'background-image: url("../images/slider-cap.svg") mask {spec.text_primary};' if spec.slider_thumb_style == "Square tactile with ridges" else ""
@@ -842,6 +1028,21 @@ def build_union_override_css(spec: ThemeSpec) -> Tuple[str, str]:
 checkbox > indicator,
 checkdelegate > indicator {{
     border-radius: {spec.radius_checkbox}px;
+    background-color: {off_bg};
+    border: 1px solid {off_border};
+}}
+
+radiobutton > indicator,
+radiodelegate > indicator {{
+    background-color: {off_bg};
+    border: 1px solid {off_border};
+}}
+
+radiobutton:checked > indicator,
+radiodelegate:checked > indicator {{
+    background-color: {spec.accent_primary};
+    border-color: {spec.accent_secondary};
+    color: #FFFFFF;
 }}
 
 switch > indicator,
@@ -856,8 +1057,8 @@ switchdelegate > indicator {{
         width: 14px;
         height: 14px;
         border-radius: 7px;
-        background-color: {spec.selection_fg};
-        border: 1px solid rgba(0, 0, 0, 0.25);
+        background-color: #FFFFFF;
+        border: 1px solid rgba(0, 0, 0, 0.22);
     }}
 }}
 
@@ -1094,9 +1295,11 @@ def build_kate_theme_json(spec: ThemeSpec) -> str:
 # 6. GTK 3 / GTK 4 CSS Overrides
 # ---------------------------------------------------------------------------
 def build_gtk_css(spec: ThemeSpec, gtk_version: int = 3) -> str:
+    is_light = spec.polarity == "Light"
     hdr_fg = best_text_on(spec.header_bg, "#F8FAFC", "#0F172A")
-    sw_on = blend_hex(spec.accent_secondary, "#93C5FD", 0.32) if spec.toggle_radio_style != "Filled pill" else spec.accent_primary
-    sw_off = "#090B0E" if spec.toggle_radio_style != "Filled pill" else spec.elevated_bg
+    sw_on = (spec.accent_primary if is_light else blend_hex(spec.accent_secondary, "#93C5FD", 0.32)) if spec.toggle_radio_style != "Filled pill" else spec.accent_primary
+    sw_off = ("#E2E5EA" if is_light else "#090B0E") if spec.toggle_radio_style != "Filled pill" else ("#E2E5EA" if is_light else spec.elevated_bg)
+    off_border = "#B8BFC9" if is_light else spec.accent_primary
     sw_rad = 3 if spec.toggle_radio_style == "Rounded-square outlined" else 10
     tr_h = max(4, min(14, int(spec.slider_track_height)))
     cap_rad = 10 if spec.slider_thumb_style == "Circle" else 2
@@ -1187,28 +1390,42 @@ entry:focus, spinbutton:focus {{
 }}
 
 checkbutton check {{
+    background-color: {sw_off};
     border-radius: {spec.radius_checkbox}px;
-    border: 1px solid {spec.accent_primary};
+    border: 1px solid {off_border};
 }}
 
 checkbutton check:checked {{
     background-color: {spec.accent_primary};
+    border-color: {spec.accent_primary};
     color: {spec.selection_fg};
+}}
+
+radiobutton radio {{
+    background-color: {sw_off};
+    border-radius: 999px;
+    border: 1px solid {off_border};
+}}
+
+radiobutton radio:checked {{
+    background-color: {spec.accent_primary};
+    border-color: {spec.accent_secondary};
+    color: #FFFFFF;
 }}
 
 switch {{
     background-color: {sw_off};
-    border: 2px solid {spec.accent_primary};
+    border: 2px solid {off_border};
     border-radius: {sw_rad}px;
 }}
 
 switch:checked {{
     background-color: {sw_on};
-    border-color: {spec.accent_primary};
+    border-color: {spec.accent_secondary if is_light else spec.accent_primary};
 }}
 
 switch slider {{
-    background-color: {spec.selection_fg};
+    background-color: #FFFFFF;
     border-radius: 999px;
 }}
 
@@ -1253,7 +1470,7 @@ tooltip, tooltip.background {{
 
 def _build_gtk_titlebutton_css(spec: ThemeSpec, gtk_version: int = 3) -> str:
     """CSS rules styling GTK 3/4 CSD window control buttons (works inside Flatpaks too)."""
-    is_win11 = spec.win_btn_style == "Windows 11 (Fluent)"
+    is_win11 = spec.win_btn_style in ("Windows 11 (Fluent)", "Themed geometric (Squares + X)")
     btn_w = 34 if is_win11 else 22
     btn_h = 26 if is_win11 else 22
     btn_rad = 0 if is_win11 else 999
@@ -1334,9 +1551,11 @@ def build_gtk_titlebutton_svgs(spec: ThemeSpec) -> Dict[str, bytes]:
     """Generate standalone SVG titlebutton assets for GTK 3 & GTK 4 CSD (and Flatpaks)."""
     hdr_fg = best_text_on(spec.header_bg, "#F8FAFC", "#0F172A")
     is_win11 = spec.win_btn_style == "Windows 11 (Fluent)"
+    is_themed_sq = spec.win_btn_style == "Themed geometric (Squares + X)"
+    is_fluent_geom = is_win11 or is_themed_sq
     is_traffic = spec.win_btn_style.startswith("Traffic lights")
-    w = 34 if is_win11 else 22
-    h = 26 if is_win11 else 22
+    w = 34 if is_fluent_geom else 22
+    h = 26 if is_fluent_geom else 22
     cx, cy = w / 2.0, h / 2.0
 
     col_map = {
@@ -1347,6 +1566,30 @@ def build_gtk_titlebutton_svgs(spec: ThemeSpec) -> Dict[str, bytes]:
     }
 
     def _glyph(kind: str, col: str, op: float = 0.96) -> str:
+        if is_themed_sq:
+            if kind == "minimize":
+                sq = 5.2
+                return (
+                    f'<rect x="{cx - sq/2:.2f}" y="{cy - sq/2:.2f}" width="{sq:.2f}" height="{sq:.2f}" '
+                    f'rx="1.1" fill="{col}" fill-opacity="{min(1.0, op * 0.88):.2f}" '
+                    f'stroke="{col}" stroke-opacity="{op:.2f}" stroke-width="1.2"/>'
+                )
+            if kind in ("maximize", "maximized"):
+                sq = 10.0
+                base = (
+                    f'<rect x="{cx - sq/2:.2f}" y="{cy - sq/2:.2f}" width="{sq:.2f}" height="{sq:.2f}" '
+                    f'rx="1.8" fill="{col}" fill-opacity="{op * 0.22:.2f}" '
+                    f'stroke="{col}" stroke-opacity="{op:.2f}" stroke-width="1.7"/>'
+                )
+                if kind == "maximized":
+                    inner = 5.0
+                    base += (
+                        f'<rect x="{cx - inner/2:.2f}" y="{cy - inner/2:.2f}" width="{inner:.2f}" height="{inner:.2f}" '
+                        f'rx="0.9" fill="none" stroke="{col}" stroke-opacity="{op * 0.72:.2f}" stroke-width="1.05"/>'
+                    )
+                return base
+            s_x = f'stroke="{col}" stroke-opacity="{op:.2f}" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" fill="none"'
+            return f'<line x1="{cx-4.4:.2f}" y1="{cy-4.4:.2f}" x2="{cx+4.4:.2f}" y2="{cy+4.4:.2f}" {s_x}/><line x1="{cx+4.4:.2f}" y1="{cy-4.4:.2f}" x2="{cx-4.4:.2f}" y2="{cy+4.4:.2f}" {s_x}/>'
         s = f'stroke="{col}" stroke-opacity="{op:.2f}" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" fill="none"'
         if kind == "close":
             return f'<line x1="{cx-4.2}" y1="{cy-4.2}" x2="{cx+4.2}" y2="{cy+4.2}" {s}/><line x1="{cx+4.2}" y1="{cy-4.2}" x2="{cx-4.2}" y2="{cy+4.2}" {s}/>'
@@ -1377,6 +1620,17 @@ def build_gtk_titlebutton_svgs(spec: ThemeSpec) -> Dict[str, bytes]:
                 parts.append(f'<circle cx="{cx}" cy="{cy}" r="{rad:.1f}" fill="{fill_c}" fill-opacity="{op:.2f}"/>')
                 if is_hov or is_prs:
                     parts.append(_glyph(kind, "#FFFFFF", 0.96))
+            elif is_themed_sq:
+                if is_hov:
+                    bg = btn_col
+                    op = 0.96 if kind == "close" else 0.20
+                    parts.append(f'<rect x="0" y="0" width="{w}" height="{h}" fill="{bg}" fill-opacity="{op:.2f}"/>')
+                elif is_prs:
+                    bg = pressed_col if kind == "close" else btn_col
+                    op = 0.98 if kind == "close" else 0.34
+                    parts.append(f'<rect x="0" y="0" width="{w}" height="{h}" fill="{bg}" fill-opacity="{op:.2f}"/>')
+                fg = "#FFFFFF" if ((is_hov or is_prs) and kind == "close") else btn_col
+                parts.append(_glyph(kind, fg, 0.48 if is_dim else 0.98))
             elif is_win11:
                 if is_hov:
                     bg = btn_col if kind == "close" else "#FFFFFF"
@@ -1437,7 +1691,8 @@ def build_gecko_userchrome_css(spec: ThemeSpec) -> str:
     so tabs-in-titlebar CSD window controls match the theme's Aurorae window decorations.
     """
     hdr_fg = best_text_on(spec.header_bg, "#F8FAFC", "#0F172A")
-    is_win11 = spec.win_btn_style == "Windows 11 (Fluent)"
+    is_themed_sq = spec.win_btn_style == "Themed geometric (Squares + X)"
+    is_win11 = spec.win_btn_style in ("Windows 11 (Fluent)", "Themed geometric (Squares + X)")
     is_traffic = spec.win_btn_style.startswith("Traffic lights")
     close_col = spec.win_btn_close_color
     close_pressed = blend_hex(close_col, "#000000", 0.20)
@@ -1445,6 +1700,15 @@ def build_gecko_userchrome_css(spec: ThemeSpec) -> str:
     min_col = spec.win_btn_min_color
 
     def _glyph_uri(kind: str, col: str) -> str:
+        if is_themed_sq:
+            if kind == "min":
+                return _svg_data_uri(f'<rect x="5.2" y="5.2" width="5.6" height="5.6" rx="1.1" fill="{col}" fill-opacity="0.88" stroke="{col}" stroke-width="1.2"/>')
+            if kind == "max":
+                return _svg_data_uri(f'<rect x="2.7" y="2.7" width="10.6" height="10.6" rx="1.9" fill="{col}" fill-opacity="0.22" stroke="{col}" stroke-width="1.75"/>')
+            if kind == "restore":
+                return _svg_data_uri(f'<rect x="2.7" y="2.7" width="10.6" height="10.6" rx="1.9" fill="{col}" fill-opacity="0.22" stroke="{col}" stroke-width="1.75"/><rect x="5.4" y="5.4" width="5.2" height="5.2" rx="0.9" fill="none" stroke="{col}" stroke-opacity="0.72" stroke-width="1.05"/>')
+            s_x = f'stroke="{col}" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" fill="none"'
+            return _svg_data_uri(f'<line x1="3.4" y1="3.4" x2="12.6" y2="12.6" {s_x}/><line x1="12.6" y1="3.4" x2="3.4" y2="12.6" {s_x}/>')
         s = f'stroke="{col}" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" fill="none"'
         if kind == "close":
             return _svg_data_uri(f'<line x1="3.8" y1="3.8" x2="12.2" y2="12.2" {s}/><line x1="12.2" y1="3.8" x2="3.8" y2="12.2" {s}/>')
@@ -1454,10 +1718,10 @@ def build_gecko_userchrome_css(spec: ThemeSpec) -> str:
             return _svg_data_uri(f'<rect x="3.4" y="5.6" width="6.8" height="6.8" rx="1.0" {s}/><path d="M5.6 5.6V3.6H12.4V10.4H10.2" {s}/>')
         return _svg_data_uri(f'<line x1="3.5" y1="8.5" x2="12.5" y2="8.5" {s}/>')
 
-    ico_min = _glyph_uri("min", hdr_fg)
-    ico_max = _glyph_uri("max", hdr_fg)
-    ico_res = _glyph_uri("restore", hdr_fg)
-    ico_cls = _glyph_uri("close", hdr_fg)
+    ico_min = _glyph_uri("min", min_col if is_themed_sq else hdr_fg)
+    ico_max = _glyph_uri("max", max_col if is_themed_sq else hdr_fg)
+    ico_res = _glyph_uri("restore", max_col if is_themed_sq else hdr_fg)
+    ico_cls = _glyph_uri("close", close_col if is_themed_sq else hdr_fg)
     ico_cls_w = _glyph_uri("close", "#FFFFFF")
 
     if is_win11:
@@ -1738,13 +2002,38 @@ def render_wallpaper_png(
     wallpaper_name: str = "Dark Textured Grid",
     width: int = 1920,
     height: int = 1080,
+    custom_wallpaper_path: str = "",
 ) -> bytes:
-    """Render a crisp 1920x1080 Plasma 6 wallpaper matching the chosen PlasmaDesign backdrop."""
+    """Render a crisp 1920x1080 Plasma 6 wallpaper matching the chosen PlasmaDesign backdrop or custom image."""
     from qt_compat import QtCore, QtGui
 
     def qc(hex_str: str, alpha: int = 255) -> QtGui.QColor:
         r, g, b = hex_to_rgb(hex_str)
         return QtGui.QColor(r, g, b, max(0, min(255, int(alpha))))
+
+    img_path = custom_wallpaper_path or (
+        getattr(spec, "wallpaper_image_path", "") if wallpaper_name == "Custom Image" else ""
+    )
+    if img_path:
+        resolved = os.path.abspath(os.path.expanduser(img_path))
+        if os.path.isfile(resolved):
+            src = QtGui.QImage(resolved)
+            if not src.isNull():
+                scaled = src.scaled(
+                    width,
+                    height,
+                    QtCore.Qt.KeepAspectRatioByExpanding,
+                    QtCore.Qt.SmoothTransformation,
+                )
+                cx = max(0, (scaled.width() - width) // 2)
+                cy = max(0, (scaled.height() - height) // 2)
+                cropped = scaled.copy(cx, cy, width, height)
+                ba = QtCore.QByteArray()
+                buf = QtCore.QBuffer(ba)
+                buf.open(QtCore.QIODevice.WriteOnly)
+                cropped.save(buf, "PNG")
+                buf.close()
+                return bytes(ba)
 
     img = QtGui.QImage(width, height, QtGui.QImage.Format_ARGB32_Premultiplied)
     p = QtGui.QPainter(img)
@@ -2525,10 +2814,42 @@ def render_sddm_preview_png(spec: ThemeSpec, wall_png_bytes: Optional[bytes] = N
 # ---------------------------------------------------------------------------
 # Assemble Complete Theme Tree (shared by Install and Package)
 # ---------------------------------------------------------------------------
+def _load_panel_menu_icon_asset(spec: ThemeSpec) -> Optional[Tuple[str, bytes]]:
+    """Load and normalize a custom panel launcher icon (returns (ext, bytes) or None)."""
+    raw_path = getattr(spec, "panel_menu_icon_path", "") or ""
+    if not raw_path.strip():
+        return None
+    resolved = os.path.abspath(os.path.expanduser(raw_path.strip()))
+    if not os.path.isfile(resolved):
+        return None
+    ext = os.path.splitext(resolved)[1].lower()
+    if ext == ".svg":
+        with open(resolved, "rb") as f:
+            return ("svg", f.read())
+    try:
+        from qt_compat import QtCore, QtGui
+
+        img = QtGui.QImage(resolved)
+        if not img.isNull():
+            if img.width() > 256 or img.height() > 256:
+                img = img.scaled(256, 256, QtCore.Qt.KeepAspectRatio, QtCore.Qt.SmoothTransformation)
+            ba = QtCore.QByteArray()
+            buf = QtCore.QBuffer(ba)
+            buf.open(QtCore.QIODevice.WriteOnly)
+            img.save(buf, "PNG")
+            buf.close()
+            return ("png", bytes(ba))
+    except Exception:
+        pass
+    with open(resolved, "rb") as f:
+        return (ext.lstrip(".") or "png", f.read())
+
+
 def build_theme_file_map(
     spec: ThemeSpec,
     preview_png_bytes: Optional[bytes] = None,
     wallpaper_name: str = "Dark Nebula",
+    custom_wallpaper_path: str = "",
 ) -> Tuple[Dict[str, bytes], Dict[str, bytes]]:
     """
     Build all enabled theme files:
@@ -2555,7 +2876,11 @@ def build_theme_file_map(
 
     wall_png_bytes: Optional[bytes] = None
     if want_wall or want_ksplash or want_sddm:
-        wall_png_bytes = render_wallpaper_png(spec, wallpaper_name=wallpaper_name)
+        wall_png_bytes = render_wallpaper_png(
+            spec,
+            wallpaper_name=wallpaper_name,
+            custom_wallpaper_path=custom_wallpaper_path,
+        )
 
     # 1. Color Scheme
     if want_colors:
@@ -2591,17 +2916,22 @@ def build_theme_file_map(
         pop_op = max(0.40, min(1.0, spec.popup_opacity / 100.0))
         tt_op = max(0.45, min(1.0, spec.tooltip_opacity / 100.0))
 
+        is_light = spec.polarity == "Light"
+        sh_map = {"None": 0, "Small": 10, "Medium": 14, "Large": 20}
+        frame_sh = sh_map.get(spec.shadow_size, 14)
+        tt_sh = 0 if frame_sh == 0 else max(8, frame_sh - 4)
+
         # Populate ALL Plasma 6 surface variants (default, translucent, solid, opaque)
         # so Plasma never falls back to Breeze default/solid (which renders slate gray).
-        panel_svg = build_frame_svg(spec.panel_bg, pan_op, spec.border_color, spec.radius_panel, dual_highlight=dual, margin=4, include_thick=True)
-        panel_solid = build_frame_svg(spec.panel_bg, 0.98, spec.border_color, spec.radius_panel, dual_highlight=dual, margin=4, include_thick=True)
+        panel_svg = build_frame_svg(spec.panel_bg, pan_op, spec.border_color, spec.radius_panel, dual_highlight=dual, margin=4, include_thick=True, shadow_size=frame_sh, is_light=is_light)
+        panel_solid = build_frame_svg(spec.panel_bg, 0.98, spec.border_color, spec.radius_panel, dual_highlight=dual, margin=4, include_thick=True, shadow_size=frame_sh, is_light=is_light)
         files[f"{pt}/widgets/panel-background.svgz"] = _gz_svg(panel_svg)
         files[f"{pt}/translucent/widgets/panel-background.svgz"] = _gz_svg(panel_svg)
         files[f"{pt}/solid/widgets/panel-background.svgz"] = _gz_svg(panel_solid)
         files[f"{pt}/opaque/widgets/panel-background.svgz"] = _gz_svg(panel_solid)
 
-        dialog_svg = build_frame_svg(spec.popup_bg, pop_op, spec.border_color, spec.radius_popup, dual_highlight=dual, margin=6)
-        dialog_solid = build_frame_svg(spec.popup_bg, 0.98, spec.border_color, spec.radius_popup, dual_highlight=dual, margin=6)
+        dialog_svg = build_frame_svg(spec.popup_bg, pop_op, spec.border_color, spec.radius_popup, dual_highlight=dual, margin=6, shadow_size=frame_sh, is_light=is_light)
+        dialog_solid = build_frame_svg(spec.popup_bg, 0.98, spec.border_color, spec.radius_popup, dual_highlight=dual, margin=6, shadow_size=frame_sh, is_light=is_light)
         files[f"{pt}/dialogs/background.svgz"] = _gz_svg(dialog_svg)
         files[f"{pt}/translucent/dialogs/background.svgz"] = _gz_svg(dialog_svg)
         files[f"{pt}/solid/dialogs/background.svgz"] = _gz_svg(dialog_solid)
@@ -2611,8 +2941,8 @@ def build_theme_file_map(
         files[f"{pt}/solid/widgets/background.svgz"] = _gz_svg(dialog_solid)
         files[f"{pt}/opaque/widgets/background.svgz"] = _gz_svg(dialog_solid)
 
-        tt_svg = build_frame_svg(spec.tooltip_bg, tt_op, spec.border_color, spec.radius_tooltip, dual_highlight=False, margin=6, shadow_size=8)
-        tt_solid = build_frame_svg(spec.tooltip_bg, 0.98, spec.border_color, spec.radius_tooltip, dual_highlight=False, margin=6, shadow_size=8)
+        tt_svg = build_frame_svg(spec.tooltip_bg, tt_op, spec.border_color, spec.radius_tooltip, dual_highlight=False, margin=6, shadow_size=tt_sh, is_light=is_light)
+        tt_solid = build_frame_svg(spec.tooltip_bg, 0.98, spec.border_color, spec.radius_tooltip, dual_highlight=False, margin=6, shadow_size=tt_sh, is_light=is_light)
         files[f"{pt}/widgets/tooltip.svgz"] = _gz_svg(tt_svg)
         files[f"{pt}/translucent/widgets/tooltip.svgz"] = _gz_svg(tt_svg)
         files[f"{pt}/solid/widgets/tooltip.svgz"] = _gz_svg(tt_solid)
@@ -2620,6 +2950,11 @@ def build_theme_file_map(
 
         files[f"{pt}/widgets/switch.svgz"] = _gz_svg(build_switch_svg(spec))
         files[f"{pt}/widgets/slider.svgz"] = _gz_svg(build_slider_svg(spec))
+
+        menu_icon_asset = _load_panel_menu_icon_asset(spec)
+        if menu_icon_asset is not None:
+            ic_ext, ic_bytes = menu_icon_asset
+            files[f"{pt}/icons/panel-menu-icon.{ic_ext}"] = ic_bytes
 
     # 3. Aurorae Window Decoration
     if want_deco:
@@ -2776,9 +3111,13 @@ Theme={ksplash_target}
     return files, config_files
 
 
-def _build_panel_align_js(spec: ThemeSpec) -> str:
+def _build_panel_align_js(spec: ThemeSpec, menu_icon_installed_path: str = "") -> str:
     floating_js = "true" if spec.panel_floating else "false"
     h = max(32, min(56, int(spec.panel_height)))
+    icon_js = ""
+    if menu_icon_installed_path:
+        esc = menu_icon_installed_path.replace("\\", "\\\\").replace('"', '\\"')
+        icon_js = f'if (w.type === "org.kde.plasma.kickoff" || w.type === "org.kde.plasma.kicker") {{ w.currentConfigGroup = ["General"]; w.writeConfig("icon", "{esc}"); }}'
     if spec.panel_alignment == "Center":
         return f"""
 var allPanels = panels();
@@ -2805,6 +3144,7 @@ for (var i = 0; i < allPanels.length; i++) {{
             w.writeConfig("fill", false);
             centerIds.push(String(w.id));
         }} else if (w.type === "org.kde.plasma.kickoff" || w.type === "org.kde.plasma.kicker" || w.type === "org.kde.plasma.pager") {{
+            {icon_js}
             centerIds.push(String(w.id));
         }} else {{
             rightIds.push(String(w.id));
@@ -2838,6 +3178,7 @@ for (var i = 0; i < allPanels.length; i++) {{
             w.writeConfig("fill", true);
             leftIds.push(String(w.id));
         }} else if (w.type === "org.kde.plasma.kickoff" || w.type === "org.kde.plasma.kicker" || w.type === "org.kde.plasma.pager") {{
+            {icon_js}
             leftIds.push(String(w.id));
         }} else {{
             rightIds.push(String(w.id));
@@ -2859,10 +3200,28 @@ def _has_breeze_gtk_theme() -> bool:
     return any(os.path.isdir(p) for p in candidates)
 
 
+def _find_plasma_changeicons() -> Optional[str]:
+    """Locate KDE Plasma's plasma-changeicons helper (in PATH or standard libexec dirs)."""
+    found = shutil.which("plasma-changeicons")
+    if found:
+        return found
+    for cand in (
+        "/usr/lib/x86_64-linux-gnu/libexec/plasma-changeicons",
+        "/usr/lib/aarch64-linux-gnu/libexec/plasma-changeicons",
+        "/usr/lib/libexec/plasma-changeicons",
+        "/usr/libexec/plasma-changeicons",
+        "/usr/lib64/libexec/plasma-changeicons",
+    ):
+        if os.path.isfile(cand) and os.access(cand, os.X_OK):
+            return cand
+    return None
+
+
 def _update_gtk_settings_ini(path: str, set_breeze: bool, prefer_dark: bool) -> None:
     """Safely update [Settings] in a GTK 3/4 settings.ini while preserving all other keys."""
     os.makedirs(os.path.dirname(path), exist_ok=True)
     dark_val = "true" if prefer_dark else "false"
+    icon_val = "breeze-dark" if prefer_dark else "breeze"
     lines: List[str] = []
     if os.path.isfile(path):
         with open(path, "r", encoding="utf-8", errors="ignore") as f:
@@ -2872,16 +3231,20 @@ def _update_gtk_settings_ini(path: str, set_breeze: bool, prefer_dark: bool) -> 
     has_settings_section = False
     saw_theme = False
     saw_dark = False
+    saw_icon = False
     out: List[str] = []
 
     def _flush_missing():
-        nonlocal saw_theme, saw_dark
+        nonlocal saw_theme, saw_dark, saw_icon
         if set_breeze and not saw_theme:
             out.append("gtk-theme-name=Breeze")
             saw_theme = True
         if not saw_dark:
             out.append(f"gtk-application-prefer-dark-theme={dark_val}")
             saw_dark = True
+        if not saw_icon:
+            out.append(f"gtk-icon-theme-name={icon_val}")
+            saw_icon = True
 
     for line in lines:
         stripped = line.strip()
@@ -2904,6 +3267,10 @@ def _update_gtk_settings_ini(path: str, set_breeze: bool, prefer_dark: bool) -> 
                 out.append(f"gtk-application-prefer-dark-theme={dark_val}")
                 saw_dark = True
                 continue
+            if key == "gtk-icon-theme-name":
+                out.append(f"gtk-icon-theme-name={icon_val}")
+                saw_icon = True
+                continue
         out.append(line)
 
     if in_settings:
@@ -2919,30 +3286,45 @@ def _update_gtk_settings_ini(path: str, set_breeze: bool, prefer_dark: bool) -> 
 
 
 def _update_xsettingsd_conf(path: str, prefer_dark: bool) -> bool:
-    """Ensure Net/ThemeName in xsettingsd.conf uses Breeze instead of blank/Adwaita."""
+    """Ensure Net/ThemeName and Net/IconThemeName in xsettingsd.conf match Breeze and theme polarity."""
     if not os.path.isfile(path):
         return False
     with open(path, "r", encoding="utf-8", errors="ignore") as f:
         lines = f.read().splitlines()
 
-    found = False
+    icon_val = "breeze-dark" if prefer_dark else "breeze"
+    found_theme = False
+    found_icon = False
     changed = False
     out: List[str] = []
     for line in lines:
         m = re.match(r'^(\s*Net/ThemeName\s+)"([^"]*)"(.*)$', line)
         if m:
-            found = True
+            found_theme = True
             cur = m.group(2).strip()
             if cur == "Breeze" or (prefer_dark and cur == "Breeze-Dark"):
                 out.append(line)
             else:
                 out.append(f'{m.group(1)}"Breeze"{m.group(3)}')
                 changed = True
-        else:
-            out.append(line)
+            continue
+        mi = re.match(r'^(\s*Net/IconThemeName\s+)"([^"]*)"(.*)$', line)
+        if mi:
+            found_icon = True
+            cur_i = mi.group(2).strip()
+            if cur_i == icon_val:
+                out.append(line)
+            else:
+                out.append(f'{mi.group(1)}"{icon_val}"{mi.group(3)}')
+                changed = True
+            continue
+        out.append(line)
 
-    if not found:
+    if not found_theme:
         out.append('Net/ThemeName "Breeze"')
+        changed = True
+    if not found_icon:
+        out.append(f'Net/IconThemeName "{icon_val}"')
         changed = True
 
     if changed:
@@ -3005,6 +3387,7 @@ def install_theme_to_host(
     preview_png_bytes: Optional[bytes] = None,
     wallpaper_name: str = "Dark Nebula",
     apply_now: bool = True,
+    custom_wallpaper_path: str = "",
 ) -> Dict[str, Any]:
     """Install all enabled Plasma 6 theme components to ~/.local/share & ~/.config and apply live."""
     slug = theme_slug(spec)
@@ -3030,6 +3413,7 @@ def install_theme_to_host(
         spec,
         preview_png_bytes=preview_png_bytes,
         wallpaper_name=wallpaper_name,
+        custom_wallpaper_path=custom_wallpaper_path,
     )
     for rel_path, content in share_files.items():
         dst = os.path.join(local_share, rel_path)
@@ -3093,6 +3477,39 @@ def install_theme_to_host(
 
         if f"color-schemes/{slug}.colors" in share_files:
             _run(["plasma-apply-colorscheme", slug], f"Color Scheme ({spec.name})")
+
+        # Sync KDE + GTK/portal icon theme polarity (breeze for Light = dark icons,
+        # breeze-dark for Dark = light icons) and flush stale KIconLoader pixmap cache
+        # so file dialogs and toolbars never stay stuck on white icons over light chrome.
+        icon_theme = "breeze" if spec.polarity == "Light" else "breeze-dark"
+        cache_dir = os.path.expanduser("~/.cache")
+        icon_cache = os.path.join(cache_dir, "icon-cache.kcache")
+        if os.path.isfile(icon_cache):
+            try:
+                os.remove(icon_cache)
+            except OSError:
+                pass
+        changeicons_bin = _find_plasma_changeicons()
+        if changeicons_bin:
+            _run([changeicons_bin, icon_theme], f"Icon Theme ({icon_theme})")
+        elif shutil.which("kwriteconfig6"):
+            subprocess.run(
+                ["kwriteconfig6", "--file", "kdeglobals", "--group", "Icons", "--key", "Theme", icon_theme],
+                capture_output=True,
+            )
+            applied.append(f"Icon Theme ({icon_theme})")
+        if shutil.which("gsettings"):
+            g_scheme = "prefer-light" if spec.polarity == "Light" else "prefer-dark"
+            subprocess.run(["gsettings", "set", "org.gnome.desktop.interface", "icon-theme", icon_theme], capture_output=True)
+            subprocess.run(["gsettings", "set", "org.gnome.desktop.interface", "color-scheme", g_scheme], capture_output=True)
+        if shutil.which("systemctl"):
+            # Restart xdg-desktop-portal-kde so Open/Save file dialogs drop cached dark/light icons
+            subprocess.run(
+                ["systemctl", "--user", "try-restart", "plasma-xdg-desktop-portal-kde.service"],
+                capture_output=True,
+                text=True,
+            )
+
         if f"plasma/desktoptheme/{slug}/metadata.json" in share_files:
             # Clear cached Plasma SVG kcache files so updated panel/dialog SVGs take effect immediately
             cache_dir = os.path.expanduser("~/.cache")
@@ -3106,11 +3523,42 @@ def install_theme_to_host(
             _run(["plasma-apply-desktoptheme", slug], f"Plasma Style ({spec.name})")
 
         if f"aurorae/themes/{slug}/decoration.svg" in share_files and shutil.which("kwriteconfig6"):
+            # Clear KWin's shared Aurorae SVG/pixmap cache so overwritten SVGs are never served stale
+            cache_dir = os.path.expanduser("~/.cache")
+            if os.path.isdir(cache_dir):
+                for fn in os.listdir(cache_dir):
+                    if fn.startswith("kwinsession") or fn.startswith("kwin_aurorae") or fn.startswith("plasma-svgelements-aurorae"):
+                        try:
+                            os.remove(os.path.join(cache_dir, fn))
+                        except OSError:
+                            pass
+
+            target_theme = f"__aurorae__svg__{slug}"
+            # KWin's DecorationBridge skips reloading an Aurorae theme if library+theme in kwinrc
+            # are unchanged. When re-installing/updating the active theme, briefly bounce through
+            # Breeze so KWin tears down the cached decoration plugin and reloads the new SVGs live.
+            current_theme = ""
+            if shutil.which("kreadconfig6"):
+                cur_res = subprocess.run(
+                    ["kreadconfig6", "--file", "kwinrc", "--group", "org.kde.kdecoration2", "--key", "theme"],
+                    capture_output=True,
+                    text=True,
+                )
+                current_theme = (cur_res.stdout or "").strip()
+            if current_theme == target_theme and shutil.which("qdbus6"):
+                for k, v in [("library", "org.kde.breeze"), ("theme", "Breeze")]:
+                    subprocess.run(
+                        ["kwriteconfig6", "--file", "kwinrc", "--group", "org.kde.kdecoration2", "--key", k, v],
+                        capture_output=True,
+                    )
+                subprocess.run(["qdbus6", "org.kde.KWin", "/KWin", "reconfigure"], capture_output=True)
+                time.sleep(0.25)
+
             left_btns = "XIA" if spec.win_btn_placement.startswith("Left") else ""
             right_btns = "" if spec.win_btn_placement.startswith("Left") else "IAX"
             for k, v in [
                 ("library", "org.kde.kwin.aurorae"),
-                ("theme", f"__aurorae__svg__{slug}"),
+                ("theme", target_theme),
                 ("ButtonsOnLeft", left_btns),
                 ("ButtonsOnRight", right_btns),
             ]:
@@ -3132,9 +3580,21 @@ def install_theme_to_host(
             applied.append(f"KSplash Screen ({spec.name})")
 
         if f"plasma/desktoptheme/{slug}/metadata.json" in share_files or f"plasma/look-and-feel/{lnf_id}/metadata.json" in share_files:
+            menu_icon_rel = next(
+                (p for p in share_files if p.startswith(f"plasma/desktoptheme/{slug}/icons/panel-menu-icon.")),
+                "",
+            )
+            menu_icon_abs = os.path.join(local_share, menu_icon_rel) if menu_icon_rel else ""
+            panel_label = f"Panel Layout ({spec.panel_alignment})" + (" + Custom Menu Icon" if menu_icon_abs else "")
             _run(
-                ["qdbus6", "org.kde.plasmashell", "/PlasmaShell", "org.kde.PlasmaShell.evaluateScript", _build_panel_align_js(spec)],
-                f"Panel Layout ({spec.panel_alignment})",
+                [
+                    "qdbus6",
+                    "org.kde.plasmashell",
+                    "/PlasmaShell",
+                    "org.kde.PlasmaShell.evaluateScript",
+                    _build_panel_align_js(spec, menu_icon_installed_path=menu_icon_abs),
+                ],
+                panel_label,
             )
             if shutil.which("systemctl"):
                 subprocess.run(
@@ -3158,6 +3618,7 @@ def package_theme_archive(
     output_tar_gz: str,
     preview_png_bytes: Optional[bytes] = None,
     wallpaper_name: str = "Dark Nebula",
+    custom_wallpaper_path: str = "",
 ) -> Dict[str, Any]:
     """
     Create a portable .tar.gz installer package ready to transfer to another KDE Plasma 6 PC.
@@ -3170,13 +3631,18 @@ def package_theme_archive(
     root_dir = f"{slug}_Plasma6_Theme"
     left_btns = "XIA" if spec.win_btn_placement.startswith("Left") else ""
     right_btns = "" if spec.win_btn_placement.startswith("Left") else "IAX"
-    panel_js = _build_panel_align_js(spec).replace("'", "'\"'\"'")
-
     share_files, config_files = build_theme_file_map(
         spec,
         preview_png_bytes=preview_png_bytes,
         wallpaper_name=wallpaper_name,
+        custom_wallpaper_path=custom_wallpaper_path,
     )
+    menu_icon_rel = next(
+        (p for p in share_files if p.startswith(f"plasma/desktoptheme/{slug}/icons/panel-menu-icon.")),
+        "",
+    )
+    menu_icon_placeholder = f"__TARGET_SHARE__/{menu_icon_rel}" if menu_icon_rel else ""
+    panel_js = _build_panel_align_js(spec, menu_icon_installed_path=menu_icon_placeholder).replace("'", "'\"'\"'")
     has_gtk = bool(config_files)
     has_deco = f"aurorae/themes/{slug}/decoration.svg" in share_files
     has_gecko = has_gtk or has_deco
@@ -3347,13 +3813,32 @@ TARGET_SHARE="${{XDG_DATA_HOME:-$HOME/.local/share}}"
 echo "Installing KDE Plasma 6 theme: {spec.name} ({slug})..."
 mkdir -p "$TARGET_SHARE"
 cp -a "$SCRIPT_DIR/share/." "$TARGET_SHARE/"
-rm -f "${{XDG_CACHE_HOME:-$HOME/.cache}}"/plasma_theme_*.kcache "${{XDG_CACHE_HOME:-$HOME/.cache}}"/plasma-svgelements-* "${{XDG_CACHE_HOME:-$HOME/.cache}}"/ksvg-elements* 2>/dev/null || true
+rm -f "${{XDG_CACHE_HOME:-$HOME/.cache}}"/plasma_theme_*.kcache "${{XDG_CACHE_HOME:-$HOME/.cache}}"/plasma-svgelements-* "${{XDG_CACHE_HOME:-$HOME/.cache}}"/ksvg-elements* "${{XDG_CACHE_HOME:-$HOME/.cache}}"/kwinsession*.kcache "${{XDG_CACHE_HOME:-$HOME/.cache}}"/icon-cache.kcache 2>/dev/null || true
 {gtk_install_block}{gecko_install_block}
 echo "Applying {spec.name} to current KDE Plasma 6 session..."
 [ -f "$TARGET_SHARE/color-schemes/{slug}.colors" ] && command -v plasma-apply-colorscheme >/dev/null 2>&1 && plasma-apply-colorscheme "{slug}" || true
+ICON_THEME="{"breeze" if spec.polarity == "Light" else "breeze-dark"}"
+for CHICONS in "$(command -v plasma-changeicons 2>/dev/null || true)" /usr/lib/x86_64-linux-gnu/libexec/plasma-changeicons /usr/lib/aarch64-linux-gnu/libexec/plasma-changeicons /usr/lib/libexec/plasma-changeicons /usr/libexec/plasma-changeicons /usr/lib64/libexec/plasma-changeicons; do
+    if [ -n "$CHICONS" ] && [ -x "$CHICONS" ]; then
+        "$CHICONS" "$ICON_THEME" >/dev/null 2>&1 || true
+        break
+    fi
+done
+command -v kwriteconfig6 >/dev/null 2>&1 && kwriteconfig6 --file kdeglobals --group Icons --key Theme "$ICON_THEME" || true
+if command -v gsettings >/dev/null 2>&1; then
+    gsettings set org.gnome.desktop.interface icon-theme "$ICON_THEME" >/dev/null 2>&1 || true
+    gsettings set org.gnome.desktop.interface color-scheme "{"prefer-light" if spec.polarity == "Light" else "prefer-dark"}" >/dev/null 2>&1 || true
+fi
 [ -d "$TARGET_SHARE/plasma/desktoptheme/{slug}" ] && command -v plasma-apply-desktoptheme >/dev/null 2>&1 && plasma-apply-desktoptheme "{slug}" || true
 
 if [ -d "$TARGET_SHARE/aurorae/themes/{slug}" ] && command -v kwriteconfig6 >/dev/null 2>&1; then
+    CUR_DECO="$(kreadconfig6 --file kwinrc --group org.kde.kdecoration2 --key theme 2>/dev/null || true)"
+    if [ "$CUR_DECO" = "__aurorae__svg__{slug}" ] && command -v qdbus6 >/dev/null 2>&1; then
+        kwriteconfig6 --file kwinrc --group org.kde.kdecoration2 --key library org.kde.breeze
+        kwriteconfig6 --file kwinrc --group org.kde.kdecoration2 --key theme Breeze
+        qdbus6 org.kde.KWin /KWin reconfigure >/dev/null 2>&1 || true
+        sleep 0.25
+    fi
     kwriteconfig6 --file kwinrc --group org.kde.kdecoration2 --key library org.kde.kwin.aurorae
     kwriteconfig6 --file kwinrc --group org.kde.kdecoration2 --key theme "__aurorae__svg__{slug}"
     kwriteconfig6 --file kwinrc --group org.kde.kdecoration2 --key ButtonsOnLeft "{left_btns}"
@@ -3362,9 +3847,12 @@ fi
 {wall_install_block}{ksplash_install_block}
 if command -v qdbus6 >/dev/null 2>&1; then
     qdbus6 org.kde.KWin /KWin reconfigure >/dev/null 2>&1 || true
-    qdbus6 org.kde.plasmashell /PlasmaShell org.kde.PlasmaShell.evaluateScript '{panel_js}' >/dev/null 2>&1 || true
+    PANEL_JS='{panel_js}'
+    PANEL_JS="${{PANEL_JS//__TARGET_SHARE__/$TARGET_SHARE}}"
+    qdbus6 org.kde.plasmashell /PlasmaShell org.kde.PlasmaShell.evaluateScript "$PANEL_JS" >/dev/null 2>&1 || true
 fi
 if command -v systemctl >/dev/null 2>&1; then
+    systemctl --user try-restart plasma-xdg-desktop-portal-kde.service >/dev/null 2>&1 || true
     systemctl --user restart plasma-plasmashell.service >/dev/null 2>&1 || true
 fi
 

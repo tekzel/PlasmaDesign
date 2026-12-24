@@ -17,8 +17,20 @@ APP_DIR = os.path.dirname(os.path.abspath(__file__))
 if APP_DIR not in sys.path:
     sys.path.insert(0, APP_DIR)
 
+from asset_generator import (
+    AUTO_MENU_ICON_STYLES,
+    AUTO_WALLPAPER_STYLES,
+    build_theme_from_seed,
+    generate_theme_assets,
+)
 from inspector_panel import InspectorPanel
-from ipc_bridge import create_gui_ipc_server, load_shared_state, save_shared_state
+from ipc_bridge import (
+    create_gui_ipc_server,
+    load_shared_state,
+    load_user_prefs,
+    save_shared_state,
+    save_user_prefs,
+)
 from mcp_server import WALLPAPER_NAMES, compute_contrast_report, validate_updates
 from md_exporter import export_markdown
 from preview_canvas import PlasmaPreviewCanvas
@@ -64,6 +76,147 @@ class MarkdownPreviewDialog(QtWidgets.QDialog):
         QtWidgets.QMessageBox.information(self, "Copied", "Markdown specification copied to clipboard.")
 
 
+class NewThemeDialog(QtWidgets.QDialog):
+    """Dialog for creating a brand-new theme with optional auto-generated wallpaper & panel menu icon."""
+
+    RADIUS_CHOICES = [
+        ("Crisp (2px)", 2),
+        ("Sharp (0px)", 0),
+        ("Balanced (6px)", 6),
+        ("Soft Modern (10px)", 10),
+    ]
+
+    def __init__(self, prefs: Dict[str, Any], default_author: str = "", parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("PlasmaDesign — Create New Theme")
+        self.setMinimumWidth(440)
+        self._accent = "#067D57"
+        self._default_author = default_author
+
+        lay = QtWidgets.QVBoxLayout(self)
+        lay.setSpacing(10)
+
+        form = QtWidgets.QFormLayout()
+        form.setSpacing(8)
+
+        self.ed_name = QtWidgets.QLineEdit("Midnight Prism")
+        self.ed_name.selectAll()
+        form.addRow("Theme Name:", self.ed_name)
+
+        self.cmb_polarity = QtWidgets.QComboBox()
+        self.cmb_polarity.addItems(["Dark", "Light", "Twilight"])
+        form.addRow("Polarity:", self.cmb_polarity)
+
+        acc_row = QtWidgets.QHBoxLayout()
+        self.btn_accent = QtWidgets.QPushButton()
+        self.btn_accent.setFixedSize(46, 26)
+        self.btn_accent.clicked.connect(self._pick_accent)
+        self.ed_accent = QtWidgets.QLineEdit(self._accent)
+        self.ed_accent.setMaximumWidth(96)
+        self.ed_accent.textChanged.connect(self._on_accent_text)
+        acc_row.addWidget(self.btn_accent)
+        acc_row.addWidget(self.ed_accent)
+        acc_row.addStretch(1)
+        acc_wrap = QtWidgets.QWidget()
+        acc_wrap.setLayout(acc_row)
+        form.addRow("Primary Accent:", acc_wrap)
+        self._sync_accent_btn()
+
+        self.cmb_radius = QtWidgets.QComboBox()
+        for lbl, _val in self.RADIUS_CHOICES:
+            self.cmb_radius.addItem(lbl)
+        form.addRow("Corner Geometry:", self.cmb_radius)
+
+        self.spn_panel_op = QtWidgets.QSpinBox()
+        self.spn_panel_op.setRange(35, 100)
+        self.spn_panel_op.setValue(50)
+        self.spn_panel_op.setSuffix("%")
+        form.addRow("Panel Opacity:", self.spn_panel_op)
+
+        lay.addLayout(form)
+
+        box = QtWidgets.QGroupBox("Auto-Generate & Apply Themed Assets")
+        blay = QtWidgets.QVBoxLayout(box)
+        blay.setSpacing(6)
+
+        self.chk_wall = QtWidgets.QCheckBox("Generate & apply custom 1920×1080 wallpaper")
+        self.chk_wall.setChecked(bool(prefs.get("auto_generate_wallpaper", True)))
+        blay.addWidget(self.chk_wall)
+
+        wrow = QtWidgets.QFormLayout()
+        self.cmb_wall_style = QtWidgets.QComboBox()
+        self.cmb_wall_style.addItems(AUTO_WALLPAPER_STYLES)
+        widx = self.cmb_wall_style.findText(str(prefs.get("auto_wallpaper_style", "Fractured Glass")))
+        if widx >= 0:
+            self.cmb_wall_style.setCurrentIndex(widx)
+        self.chk_wall.toggled.connect(self.cmb_wall_style.setEnabled)
+        self.cmb_wall_style.setEnabled(self.chk_wall.isChecked())
+        wrow.addRow("Wallpaper Style:", self.cmb_wall_style)
+        blay.addLayout(wrow)
+
+        self.chk_icon = QtWidgets.QCheckBox("Generate & apply custom panel menu icon")
+        self.chk_icon.setChecked(bool(prefs.get("auto_generate_menu_icon", True)))
+        blay.addWidget(self.chk_icon)
+
+        irow = QtWidgets.QFormLayout()
+        self.cmb_icon_style = QtWidgets.QComboBox()
+        self.cmb_icon_style.addItems(AUTO_MENU_ICON_STYLES)
+        iidx = self.cmb_icon_style.findText(str(prefs.get("auto_menu_icon_style", "Faceted Prism")))
+        if iidx >= 0:
+            self.cmb_icon_style.setCurrentIndex(iidx)
+        self.chk_icon.toggled.connect(self.cmb_icon_style.setEnabled)
+        self.cmb_icon_style.setEnabled(self.chk_icon.isChecked())
+        irow.addRow("Menu Icon Style:", self.cmb_icon_style)
+        blay.addLayout(irow)
+
+        lay.addWidget(box)
+
+        btns = QtWidgets.QHBoxLayout()
+        btns.addStretch(1)
+        btn_cancel = QtWidgets.QPushButton("Cancel")
+        btn_cancel.clicked.connect(self.reject)
+        btn_create = QtWidgets.QPushButton("Create Theme")
+        btn_create.setDefault(True)
+        btn_create.setStyleSheet("font-weight: bold; padding: 6px 14px;")
+        btn_create.clicked.connect(self.accept)
+        btns.addWidget(btn_cancel)
+        btns.addWidget(btn_create)
+        lay.addLayout(btns)
+
+    def _sync_accent_btn(self):
+        self.btn_accent.setStyleSheet(
+            f"background-color: {self._accent}; border: 1px solid #64748B; border-radius: 3px;"
+        )
+
+    def _on_accent_text(self, txt: str):
+        s = txt.strip()
+        if re.fullmatch(r"#[0-9A-Fa-f]{6}", s):
+            self._accent = s.upper()
+            self._sync_accent_btn()
+
+    def _pick_accent(self):
+        col = QtWidgets.QColorDialog.getColor(QtGui.QColor(self._accent), self, "Choose Primary Accent Color")
+        if col.isValid():
+            self._accent = col.name().upper()
+            self.ed_accent.setText(self._accent)
+            self._sync_accent_btn()
+
+    def result_config(self) -> Dict[str, Any]:
+        _lbl, rad = self.RADIUS_CHOICES[max(0, self.cmb_radius.currentIndex())]
+        return {
+            "name": self.ed_name.text().strip() or "Custom Theme",
+            "polarity": self.cmb_polarity.currentText(),
+            "accent_primary": self._accent,
+            "base_radius": rad,
+            "panel_opacity": self.spn_panel_op.value(),
+            "auto_generate_wallpaper": self.chk_wall.isChecked(),
+            "auto_wallpaper_style": self.cmb_wall_style.currentText(),
+            "auto_generate_menu_icon": self.chk_icon.isChecked(),
+            "auto_menu_icon_style": self.cmb_icon_style.currentText(),
+            "author": self._default_author,
+        }
+
+
 class MainWindow(QtWidgets.QMainWindow):
     def __init__(self):
         super().__init__()
@@ -71,9 +224,11 @@ class MainWindow(QtWidgets.QMainWindow):
         self.resize(1340, 840)
 
         self.presets = build_presets()
+        self.user_prefs = load_user_prefs()
         self.spec: ThemeSpec = copy.deepcopy(self.presets["Obsidian Glass (Dark)"])
         initial_elem = "button"
         initial_wall = "Dark Nebula"
+        initial_custom_wall = ""
 
         # Restore shared state if edited previously (including via headless MCP)
         shared = load_shared_state()
@@ -82,6 +237,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 self.spec = ThemeSpec.from_dict(shared["spec"])
                 initial_elem = shared.get("selected_element", "button")
                 initial_wall = shared.get("wallpaper", "Dark Nebula")
+                initial_custom_wall = shared.get("custom_wallpaper_path", "") or self.spec.wallpaper_image_path
             except Exception:
                 pass
 
@@ -89,13 +245,22 @@ class MainWindow(QtWidgets.QMainWindow):
 
         splitter = QtWidgets.QSplitter(QtCore.Qt.Horizontal)
         self.canvas = PlasmaPreviewCanvas(self.spec)
-        self.canvas.set_wallpaper(initial_wall)
+        if initial_custom_wall and os.path.isfile(os.path.expanduser(initial_custom_wall)):
+            resolved = os.path.abspath(os.path.expanduser(initial_custom_wall))
+            self.canvas.custom_wallpaper_path = resolved
+            self.spec.wallpaper_image_path = resolved
+            self._ensure_custom_wall_combo_item(resolved)
+        if initial_wall == PlasmaPreviewCanvas.CUSTOM_WALLPAPER_LABEL and self.canvas.custom_wallpaper_path:
+            self.canvas.set_custom_wallpaper(self.canvas.custom_wallpaper_path)
+        else:
+            self.canvas.set_wallpaper(initial_wall)
         self.canvas.set_selected_element(initial_elem)
         self.inspector = InspectorPanel(self.spec)
+        self.inspector.set_auto_on_preset(bool(self.user_prefs.get("auto_generate_on_preset", False)))
         self.inspector.select_element(initial_elem)
 
         self.wall_combo.blockSignals(True)
-        idx = self.wall_combo.findText(initial_wall)
+        idx = self.wall_combo.findText(self.canvas.wallpaper_name)
         if idx >= 0:
             self.wall_combo.setCurrentIndex(idx)
         self.wall_combo.blockSignals(False)
@@ -120,6 +285,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.inspector.specChanged.connect(self._on_spec_changed)
         self.inspector.installRequested.connect(self.install_theme_to_os)
         self.inspector.packageRequested.connect(self.package_theme_file)
+        self.inspector.generateAssetsRequested.connect(self.generate_and_apply_assets)
+        self.inspector.autoPrefsChanged.connect(self._on_auto_prefs_changed)
 
         # Start Live MCP IPC Bridge (private per-user Unix socket)
         self.ipc_server = create_gui_ipc_server(self._handle_mcp_command, parent=self)
@@ -153,6 +320,11 @@ class MainWindow(QtWidgets.QMainWindow):
         tb.setIconSize(QtCore.QSize(18, 18))
         self.addToolBar(tb)
 
+        act_new = tb.addAction("New Theme…")
+        act_new.setToolTip("Create a new theme from an accent color with optional auto-generated wallpaper & menu icon")
+        act_new.triggered.connect(self.create_new_theme_dialog)
+        tb.addSeparator()
+
         tb.addWidget(QtWidgets.QLabel("  Starter Preset: "))
         self.preset_combo = QtWidgets.QComboBox()
         self.preset_combo.addItems(list(self.presets.keys()))
@@ -165,6 +337,13 @@ class MainWindow(QtWidgets.QMainWindow):
         self.wall_combo.addItems(list(PlasmaPreviewCanvas.WALLPAPERS.keys()))
         self.wall_combo.currentTextChanged.connect(self._on_wallpaper_changed)
         tb.addWidget(self.wall_combo)
+        act_load_wall = tb.addAction("Load Image…")
+        act_load_wall.setToolTip("Load a custom PNG/JPG/WebP image as the desktop wallpaper backdrop")
+        act_load_wall.triggered.connect(self._pick_custom_wallpaper)
+
+        act_menu_icon = tb.addAction("Menu Icon…")
+        act_menu_icon.setToolTip("Load a custom PNG/SVG icon for the Plasma panel launcher button")
+        act_menu_icon.triggered.connect(self._pick_panel_menu_icon)
 
         tb.addSeparator()
         self.chk_overlay = QtWidgets.QCheckBox("Selection Guides")
@@ -187,7 +366,100 @@ class MainWindow(QtWidgets.QMainWindow):
         act_save.triggered.connect(self.save_project)
 
     def _persist_shared_state(self):
-        save_shared_state(self.spec.to_dict(), self.canvas.selected_element, self.canvas.wallpaper_name)
+        save_shared_state(
+            self.spec.to_dict(),
+            self.canvas.selected_element,
+            self.canvas.wallpaper_name,
+            self.canvas.custom_wallpaper_path,
+        )
+
+    def _ensure_custom_wall_combo_item(self, path: str = ""):
+        label = PlasmaPreviewCanvas.CUSTOM_WALLPAPER_LABEL
+        if self.wall_combo.findText(label) < 0:
+            self.wall_combo.blockSignals(True)
+            self.wall_combo.addItem(label)
+            self.wall_combo.blockSignals(False)
+        if path:
+            self.wall_combo.setToolTip(f"Custom wallpaper: {path}")
+
+    def _apply_custom_wallpaper(self, path: str) -> bool:
+        if not self.canvas.set_custom_wallpaper(path):
+            return False
+        resolved = self.canvas.custom_wallpaper_path
+        self.spec.wallpaper_image_path = resolved
+        self.spec.include_wallpaper = True
+        if not any("wallpaper" in c.lower() for c in self.spec.components):
+            self.spec.components.append("Custom Wallpaper(s)")
+            if hasattr(self, "inspector"):
+                self.inspector.sync_from_spec()
+        self._ensure_custom_wall_combo_item(resolved)
+        self.wall_combo.blockSignals(True)
+        idx = self.wall_combo.findText(PlasmaPreviewCanvas.CUSTOM_WALLPAPER_LABEL)
+        if idx >= 0:
+            self.wall_combo.setCurrentIndex(idx)
+        self.wall_combo.blockSignals(False)
+        self._persist_shared_state()
+        return True
+
+    def _pick_custom_wallpaper(self):
+        pics_dir = os.path.expanduser("~/Pictures")
+        start_dir = (
+            os.path.dirname(self.canvas.custom_wallpaper_path)
+            if self.canvas.custom_wallpaper_path and os.path.isdir(os.path.dirname(self.canvas.custom_wallpaper_path))
+            else (pics_dir if os.path.isdir(pics_dir) else os.path.expanduser("~"))
+        )
+        path, _ = QtWidgets.QFileDialog.getOpenFileName(
+            self,
+            "PlasmaDesign — Choose Custom Wallpaper Image",
+            start_dir,
+            "Images (*.png *.jpg *.jpeg *.webp *.bmp);;All Files (*)",
+        )
+        if not path:
+            return
+        if self._apply_custom_wallpaper(path):
+            self.statusBar().showMessage(f"Loaded custom wallpaper: {os.path.basename(path)}", 4000)
+        else:
+            QtWidgets.QMessageBox.warning(self, "Invalid Image", f"Could not load wallpaper image:\n{path}")
+
+    def _apply_panel_menu_icon(self, path: str) -> bool:
+        if not path:
+            self.spec.panel_menu_icon_path = ""
+            self.inspector.sync_from_spec()
+            self.canvas.update()
+            self._persist_shared_state()
+            return True
+        resolved = os.path.abspath(os.path.expanduser(path.strip()))
+        if not os.path.isfile(resolved):
+            return False
+        pm = QtGui.QPixmap(resolved)
+        if pm.isNull():
+            return False
+        self.spec.panel_menu_icon_path = resolved
+        self.inspector.sync_from_spec()
+        self.canvas.update()
+        self._persist_shared_state()
+        return True
+
+    def _pick_panel_menu_icon(self):
+        pics_dir = os.path.expanduser("~/Pictures")
+        cur = getattr(self.spec, "panel_menu_icon_path", "") or ""
+        start_dir = (
+            os.path.dirname(cur)
+            if cur and os.path.isdir(os.path.dirname(cur))
+            else (pics_dir if os.path.isdir(pics_dir) else os.path.expanduser("~"))
+        )
+        path, _ = QtWidgets.QFileDialog.getOpenFileName(
+            self,
+            "PlasmaDesign — Choose Panel Menu Icon",
+            start_dir,
+            "Icons & Images (*.png *.svg *.jpg *.jpeg *.webp *.ico);;All Files (*)",
+        )
+        if not path:
+            return
+        if self._apply_panel_menu_icon(path):
+            self.statusBar().showMessage(f"Loaded custom panel menu icon: {os.path.basename(path)}", 4000)
+        else:
+            QtWidgets.QMessageBox.warning(self, "Invalid Icon", f"Could not load icon image:\n{path}")
 
     def _on_canvas_selected(self, key: str):
         self.inspector.select_element(key)
@@ -198,6 +470,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self._persist_shared_state()
 
     def _on_wallpaper_changed(self, w: str):
+        if w == PlasmaPreviewCanvas.CUSTOM_WALLPAPER_LABEL and not self.canvas.custom_wallpaper_path:
+            self._pick_custom_wallpaper()
+            return
         self.canvas.set_wallpaper(w)
         self._persist_shared_state()
 
@@ -209,19 +484,110 @@ class MainWindow(QtWidgets.QMainWindow):
         self.canvas.reset_window_position()
         self.statusBar().showMessage("Reset simulated window position.", 2500)
 
+    def _on_auto_prefs_changed(self, prefs: Dict[str, Any]):
+        self.user_prefs.update(prefs)
+        save_user_prefs(self.user_prefs)
+
+    def generate_and_apply_assets(
+        self,
+        gen_wallpaper: bool = True,
+        gen_menu_icon: bool = True,
+        wallpaper_style: Optional[str] = None,
+        menu_icon_style: Optional[str] = None,
+    ) -> Dict[str, str]:
+        if wallpaper_style and wallpaper_style in AUTO_WALLPAPER_STYLES:
+            self.spec.auto_wallpaper_style = wallpaper_style
+        if menu_icon_style and menu_icon_style in AUTO_MENU_ICON_STYLES:
+            self.spec.auto_menu_icon_style = menu_icon_style
+
+        res = generate_theme_assets(
+            self.spec,
+            generate_wallpaper=gen_wallpaper,
+            generate_menu_icon=gen_menu_icon,
+            wallpaper_style=self.spec.auto_wallpaper_style,
+            menu_icon_style=self.spec.auto_menu_icon_style,
+        )
+        applied_parts = []
+        if "wallpaper_path" in res:
+            self.canvas._custom_wall_cache_key = None
+            self.spec.include_wallpaper = True
+            self.spec.wallpaper_notes = (
+                f"Auto-generated {res['wallpaper_style']} wallpaper ({res['wallpaper_path']}) "
+                f"matching {self.spec.name} ({self.spec.accent_primary})."
+            )
+            self._apply_custom_wallpaper(res["wallpaper_path"])
+            applied_parts.append(f"wallpaper ({res['wallpaper_style']})")
+        if "menu_icon_path" in res:
+            self.canvas._menu_icon_cache_key = None
+            self._apply_panel_menu_icon(res["menu_icon_path"])
+            applied_parts.append(f"menu icon ({res['menu_icon_style']})")
+        self.inspector.sync_from_spec()
+        self.canvas.update()
+        self._persist_shared_state()
+        if applied_parts:
+            self.statusBar().showMessage(f"Generated & applied {' + '.join(applied_parts)}.", 5000)
+        return res
+
+    def create_new_theme_dialog(self):
+        dlg = NewThemeDialog(self.user_prefs, default_author=self.spec.author, parent=self)
+        if not exec_dialog(dlg):
+            return
+        cfg = dlg.result_config()
+        self.user_prefs.update({
+            "auto_generate_wallpaper": cfg["auto_generate_wallpaper"],
+            "auto_wallpaper_style": cfg["auto_wallpaper_style"],
+            "auto_generate_menu_icon": cfg["auto_generate_menu_icon"],
+            "auto_menu_icon_style": cfg["auto_menu_icon_style"],
+        })
+        save_user_prefs(self.user_prefs)
+        self._create_theme_from_config(cfg)
+
+    def _create_theme_from_config(self, cfg: Dict[str, Any]) -> Dict[str, str]:
+        self.spec = build_theme_from_seed(**cfg)
+        self.canvas.set_spec(self.spec)
+        self.inspector.set_spec(self.spec)
+        self.inspector.set_auto_on_preset(bool(self.user_prefs.get("auto_generate_on_preset", False)))
+
+        generated: Dict[str, str] = {}
+        if self.spec.auto_generate_wallpaper or self.spec.auto_generate_menu_icon:
+            generated = self.generate_and_apply_assets(
+                gen_wallpaper=self.spec.auto_generate_wallpaper,
+                gen_menu_icon=self.spec.auto_generate_menu_icon,
+                wallpaper_style=self.spec.auto_wallpaper_style,
+                menu_icon_style=self.spec.auto_menu_icon_style,
+            )
+        else:
+            fallback_wall = "Nordic Daylight" if self.spec.polarity == "Light" else "Dark Nebula"
+            self.wall_combo.setCurrentText(fallback_wall)
+            self._persist_shared_state()
+        self.statusBar().showMessage(f"Created new theme: {self.spec.name}", 5000)
+        return generated
+
     def _apply_preset(self, preset_name: str):
         if preset_name not in self.presets:
             return
         self.spec = copy.deepcopy(self.presets[preset_name])
+        self.spec.auto_generate_wallpaper = bool(self.user_prefs.get("auto_generate_wallpaper", True))
+        self.spec.auto_wallpaper_style = str(self.user_prefs.get("auto_wallpaper_style", "Fractured Glass"))
+        self.spec.auto_generate_menu_icon = bool(self.user_prefs.get("auto_generate_menu_icon", True))
+        self.spec.auto_menu_icon_style = str(self.user_prefs.get("auto_menu_icon_style", "Faceted Prism"))
         self.canvas.set_spec(self.spec)
         self.inspector.set_spec(self.spec)
-        if self.spec.polarity == "Light":
-            self.wall_combo.setCurrentText("Nordic Daylight")
-        elif "Espresso" in preset_name:
-            self.wall_combo.setCurrentText("Warm Dusk")
+        if self.user_prefs.get("auto_generate_on_preset", False) and (
+            self.spec.auto_generate_wallpaper or self.spec.auto_generate_menu_icon
+        ):
+            self.generate_and_apply_assets(
+                gen_wallpaper=self.spec.auto_generate_wallpaper,
+                gen_menu_icon=self.spec.auto_generate_menu_icon,
+            )
         else:
-            self.wall_combo.setCurrentText("Dark Nebula")
-        self._persist_shared_state()
+            if self.spec.polarity == "Light":
+                self.wall_combo.setCurrentText("Nordic Daylight")
+            elif "Espresso" in preset_name:
+                self.wall_combo.setCurrentText("Warm Dusk")
+            else:
+                self.wall_combo.setCurrentText("Dark Nebula")
+            self._persist_shared_state()
         self.statusBar().showMessage(f"Loaded preset: {preset_name}", 4000)
 
     def _on_spec_changed(self):
@@ -236,6 +602,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 "gui_connected": True,
                 "selected_element": self.canvas.selected_element,
                 "wallpaper": self.canvas.wallpaper_name,
+                "custom_wallpaper_path": self.canvas.custom_wallpaper_path,
                 "spec": self.spec.to_dict(),
                 "contrast_report": compute_contrast_report(self.spec),
             }
@@ -277,6 +644,12 @@ class MainWindow(QtWidgets.QMainWindow):
                 return {"ok": False, "errors": errors}
             for k, v in cleaned.items():
                 setattr(self.spec, k, v)
+            if "wallpaper_image_path" in cleaned and cleaned["wallpaper_image_path"]:
+                if not self._apply_custom_wallpaper(cleaned["wallpaper_image_path"]):
+                    return {"ok": False, "error": f"Could not load custom wallpaper image: {cleaned['wallpaper_image_path']}"}
+            if "panel_menu_icon_path" in cleaned:
+                if not self._apply_panel_menu_icon(cleaned["panel_menu_icon_path"]):
+                    return {"ok": False, "error": f"Could not load panel menu icon: {cleaned['panel_menu_icon_path']}"}
             self.inspector.set_spec(self.spec)
             self.canvas.set_spec(self.spec)
             self._persist_shared_state()
@@ -303,12 +676,95 @@ class MainWindow(QtWidgets.QMainWindow):
             return {"ok": True, "gui_connected": True, "base_radius": base, "radii": radii}
 
         if action == "set_wallpaper":
-            wall = params.get("wallpaper", "")
+            wall = str(params.get("wallpaper", "") or "").strip()
+            img_path = str(params.get("image_path", "") or "").strip()
+            if img_path or (wall and wall not in WALLPAPER_NAMES and wall != PlasmaPreviewCanvas.CUSTOM_WALLPAPER_LABEL):
+                candidate = img_path or wall
+                if not self._apply_custom_wallpaper(candidate):
+                    return {
+                        "ok": False,
+                        "error": f"Unknown wallpaper or unreadable image '{candidate}'. Available presets: {WALLPAPER_NAMES}, or provide a valid image path.",
+                    }
+                self._set_mcp_badge(True, f"MCP: Wallpaper {os.path.basename(self.canvas.custom_wallpaper_path)}")
+                return {
+                    "ok": True,
+                    "gui_connected": True,
+                    "wallpaper": self.canvas.wallpaper_name,
+                    "custom_wallpaper_path": self.canvas.custom_wallpaper_path,
+                }
+            if wall == PlasmaPreviewCanvas.CUSTOM_WALLPAPER_LABEL:
+                target = self.canvas.custom_wallpaper_path or self.spec.wallpaper_image_path
+                if not target or not self._apply_custom_wallpaper(target):
+                    return {"ok": False, "error": "No custom wallpaper image loaded. Pass 'image_path' with a valid PNG/JPG path."}
+                self._set_mcp_badge(True, f"MCP: Wallpaper {os.path.basename(self.canvas.custom_wallpaper_path)}")
+                return {
+                    "ok": True,
+                    "gui_connected": True,
+                    "wallpaper": self.canvas.wallpaper_name,
+                    "custom_wallpaper_path": self.canvas.custom_wallpaper_path,
+                }
             if wall not in WALLPAPER_NAMES:
                 return {"ok": False, "error": f"Unknown wallpaper '{wall}'. Available: {WALLPAPER_NAMES}"}
             self.wall_combo.setCurrentText(wall)
             self._set_mcp_badge(True, f"MCP: Backdrop {wall}")
             return {"ok": True, "gui_connected": True, "wallpaper": wall}
+
+        if action == "set_panel_menu_icon":
+            icon_path = str(params.get("icon_path", "") or "").strip()
+            if not self._apply_panel_menu_icon(icon_path):
+                return {"ok": False, "error": f"Could not load panel menu icon: '{icon_path}'"}
+            label = os.path.basename(self.spec.panel_menu_icon_path) if self.spec.panel_menu_icon_path else "Default (K)"
+            self._set_mcp_badge(True, f"MCP: Menu Icon {label}")
+            return {
+                "ok": True,
+                "gui_connected": True,
+                "panel_menu_icon_path": self.spec.panel_menu_icon_path,
+            }
+
+        if action == "generate_theme_assets":
+            gen_w = bool(params.get("generate_wallpaper", self.spec.auto_generate_wallpaper))
+            gen_i = bool(params.get("generate_menu_icon", self.spec.auto_generate_menu_icon))
+            w_style = params.get("wallpaper_style") or self.spec.auto_wallpaper_style
+            i_style = params.get("menu_icon_style") or self.spec.auto_menu_icon_style
+            res = self.generate_and_apply_assets(
+                gen_wallpaper=gen_w,
+                gen_menu_icon=gen_i,
+                wallpaper_style=w_style,
+                menu_icon_style=i_style,
+            )
+            self._set_mcp_badge(True, "MCP: Generated Assets")
+            return {"ok": True, "gui_connected": True, **res}
+
+        if action == "create_new_theme":
+            cfg = {
+                "name": str(params.get("name") or "Custom Theme"),
+                "polarity": str(params.get("polarity") or "Dark"),
+                "accent_primary": str(params.get("accent_primary") or "#067D57"),
+                "base_radius": int(params.get("base_radius", 2)),
+                "panel_opacity": int(params.get("panel_opacity", 50)),
+                "auto_generate_wallpaper": bool(
+                    params.get("auto_generate_wallpaper", self.user_prefs.get("auto_generate_wallpaper", True))
+                ),
+                "auto_wallpaper_style": str(
+                    params.get("auto_wallpaper_style") or self.user_prefs.get("auto_wallpaper_style", "Fractured Glass")
+                ),
+                "auto_generate_menu_icon": bool(
+                    params.get("auto_generate_menu_icon", self.user_prefs.get("auto_generate_menu_icon", True))
+                ),
+                "auto_menu_icon_style": str(
+                    params.get("auto_menu_icon_style") or self.user_prefs.get("auto_menu_icon_style", "Faceted Prism")
+                ),
+                "author": str(params.get("author") or self.spec.author),
+            }
+            generated = self._create_theme_from_config(cfg)
+            self._set_mcp_badge(True, f"MCP: Created {self.spec.name}")
+            return {
+                "ok": True,
+                "gui_connected": True,
+                "spec": self.spec.to_dict(),
+                "generated": generated,
+                "contrast_report": compute_contrast_report(self.spec),
+            }
 
         if action == "capture_screenshot":
             out_path = params.get("output_path") or os.path.expanduser("~/.cache/plasmadesign-preview.png")
@@ -349,6 +805,8 @@ class MainWindow(QtWidgets.QMainWindow):
             self.spec = ThemeSpec.load_json(in_path)
             self.canvas.set_spec(self.spec)
             self.inspector.set_spec(self.spec)
+            if self.spec.wallpaper_image_path and os.path.isfile(os.path.expanduser(self.spec.wallpaper_image_path)):
+                self._apply_custom_wallpaper(self.spec.wallpaper_image_path)
             self._persist_shared_state()
             self._set_mcp_badge(True, "MCP: Loaded Project")
             return {"ok": True, "gui_connected": True, "path": in_path, "spec": self.spec.to_dict()}
@@ -379,6 +837,11 @@ class MainWindow(QtWidgets.QMainWindow):
                 self.spec,
                 preview_png_bytes=preview_bytes,
                 wallpaper_name=self.canvas.wallpaper_name,
+                custom_wallpaper_path=(
+                    self.canvas.custom_wallpaper_path
+                    if self.canvas.wallpaper_name == PlasmaPreviewCanvas.CUSTOM_WALLPAPER_LABEL
+                    else ""
+                ),
                 apply_now=True,
             )
             applied_lines = "\n".join(f"  • {item}" for item in res.get("applied", []))
@@ -417,6 +880,11 @@ class MainWindow(QtWidgets.QMainWindow):
                 path,
                 preview_png_bytes=preview_bytes,
                 wallpaper_name=self.canvas.wallpaper_name,
+                custom_wallpaper_path=(
+                    self.canvas.custom_wallpaper_path
+                    if self.canvas.wallpaper_name == PlasmaPreviewCanvas.CUSTOM_WALLPAPER_LABEL
+                    else ""
+                ),
             )
             kb = res["bytes"] / 1024.0
             self.statusBar().showMessage(f"Packaged theme archive to {path} ({kb:.1f} KB)", 6000)
@@ -499,6 +967,8 @@ class MainWindow(QtWidgets.QMainWindow):
             self.spec = ThemeSpec.load_json(path)
             self.canvas.set_spec(self.spec)
             self.inspector.set_spec(self.spec)
+            if self.spec.wallpaper_image_path and os.path.isfile(os.path.expanduser(self.spec.wallpaper_image_path)):
+                self._apply_custom_wallpaper(self.spec.wallpaper_image_path)
             self._persist_shared_state()
             self.statusBar().showMessage(f"Loaded project from {path}", 5000)
         except Exception as exc:
@@ -585,6 +1055,18 @@ def apply_kde_system_palette(app: QtWidgets.QApplication) -> bool:
     pal.setColor(QtGui.QPalette.Disabled, QtGui.QPalette.ButtonText, disabled_fg)
 
     app.setPalette(pal)
+
+    # Also sync Qt's icon theme with KDE's [Icons] Theme (or derive breeze / breeze-dark from Window bg)
+    icon_theme = ""
+    if cfg.has_option("Icons", "Theme"):
+        icon_theme = cfg.get("Icons", "Theme").strip()
+    if not icon_theme:
+        icon_theme = "breeze" if win_bg.lightness() >= 128 else "breeze-dark"
+    try:
+        if icon_theme and QtGui.QIcon.themeName() != icon_theme:
+            QtGui.QIcon.setThemeName(icon_theme)
+    except Exception:
+        pass
     return True
 
 

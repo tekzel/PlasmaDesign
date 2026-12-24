@@ -7,6 +7,7 @@ to select and edit them in real time.
 
 from __future__ import annotations
 
+import os
 from typing import List, Optional, Tuple
 
 from qt_compat import QtCore, QtGui, QtWidgets, Signal, mouse_pos_f
@@ -79,6 +80,8 @@ def draw_soft_shadow(
 class PlasmaPreviewCanvas(QtWidgets.QWidget):
     elementSelected = Signal(str)
 
+    CUSTOM_WALLPAPER_LABEL = "Custom Image"
+
     WALLPAPERS = {
         "Dark Nebula": ("#0B1220", "#16243D", "#1E3A5F", "#2A1F4D"),
         "Plasma Ocean": ("#0A192F", "#123456", "#1D6F96", "#102A43"),
@@ -94,6 +97,9 @@ class PlasmaPreviewCanvas(QtWidgets.QWidget):
         self.selected_element: str = "button"
         self.hovered_element: Optional[str] = None
         self.wallpaper_name: str = "Dark Nebula"
+        self.custom_wallpaper_path: str = ""
+        self._custom_wall_pixmap: Optional[QtGui.QPixmap] = None
+        self._custom_wall_cache_key: Optional[Tuple[str, float]] = None
         self.show_overlays: bool = True
         self._hitboxes: List[Tuple[str, QtCore.QRectF]] = []
         self._active_win_offset = QtCore.QPointF(0.0, 0.0)
@@ -122,6 +128,8 @@ class PlasmaPreviewCanvas(QtWidgets.QWidget):
         self._slider_hit_rect = QtCore.QRectF()
         self._launcher_open: bool = True
         self._kickoff_rect = QtCore.QRectF()
+        self._menu_icon_pixmap: Optional[QtGui.QPixmap] = None
+        self._menu_icon_cache_key: Optional[Tuple[str, float]] = None
         self._texture_tile: Optional[QtGui.QPixmap] = None
         self._dark_tile_cache: Optional[Tuple[Tuple[str, ...], QtGui.QPixmap]] = None
 
@@ -137,10 +145,52 @@ class PlasmaPreviewCanvas(QtWidgets.QWidget):
         self.spec = spec
         self.update()
 
+    def _load_custom_wallpaper_pixmap(self) -> Optional[QtGui.QPixmap]:
+        path = self.custom_wallpaper_path
+        if not path or not os.path.isfile(path):
+            return None
+        try:
+            mtime = os.path.getmtime(path)
+        except OSError:
+            return None
+        key = (path, mtime)
+        if self._custom_wall_cache_key == key and self._custom_wall_pixmap is not None:
+            return self._custom_wall_pixmap
+        pm = QtGui.QPixmap(path)
+        if pm.isNull():
+            return None
+        self._custom_wall_pixmap = pm
+        self._custom_wall_cache_key = key
+        return pm
+
+    def set_custom_wallpaper(self, path: str) -> bool:
+        resolved = os.path.abspath(os.path.expanduser(path.strip())) if path else ""
+        if not resolved or not os.path.isfile(resolved):
+            return False
+        pm = QtGui.QPixmap(resolved)
+        if pm.isNull():
+            return False
+        self.custom_wallpaper_path = resolved
+        try:
+            mtime = os.path.getmtime(resolved)
+        except OSError:
+            mtime = 0.0
+        self._custom_wall_pixmap = pm
+        self._custom_wall_cache_key = (resolved, mtime)
+        self.wallpaper_name = self.CUSTOM_WALLPAPER_LABEL
+        self.update()
+        return True
+
     def set_wallpaper(self, name: str):
         if name in self.WALLPAPERS:
             self.wallpaper_name = name
             self.update()
+        elif name == self.CUSTOM_WALLPAPER_LABEL:
+            if self._load_custom_wallpaper_pixmap() is not None:
+                self.wallpaper_name = self.CUSTOM_WALLPAPER_LABEL
+                self.update()
+        elif name and os.path.isfile(os.path.expanduser(name)):
+            self.set_custom_wallpaper(name)
 
     def set_selected_element(self, element_key: str, emit_signal: bool = False):
         if element_key in ELEMENT_DEFINITIONS:
@@ -481,6 +531,25 @@ class PlasmaPreviewCanvas(QtWidgets.QWidget):
         return pm
 
     def _draw_wallpaper(self, painter: QtGui.QPainter, w: float, h: float):
+        if self.wallpaper_name == self.CUSTOM_WALLPAPER_LABEL:
+            pm = self._load_custom_wallpaper_pixmap()
+            if pm is not None and not pm.isNull() and w > 0 and h > 0:
+                pw, ph = float(pm.width()), float(pm.height())
+                if pw > 0 and ph > 0:
+                    target_ratio = w / h
+                    src_ratio = pw / ph
+                    if src_ratio > target_ratio:
+                        crop_w = ph * target_ratio
+                        src_rect = QtCore.QRectF((pw - crop_w) / 2.0, 0.0, crop_w, ph)
+                    else:
+                        crop_h = pw / target_ratio
+                        src_rect = QtCore.QRectF(0.0, (ph - crop_h) / 2.0, pw, crop_h)
+                    painter.save()
+                    painter.setRenderHint(QtGui.QPainter.SmoothPixmapTransform, True)
+                    painter.drawPixmap(QtCore.QRectF(0.0, 0.0, w, h), pm, src_rect)
+                    painter.restore()
+                    return
+
         if self.wallpaper_name == "Dark Textured Grid":
             painter.drawTiledPixmap(QtCore.QRectF(0, 0, w, h), self._get_dark_theme_tile())
             return
@@ -589,7 +658,8 @@ class PlasmaPreviewCanvas(QtWidgets.QWidget):
         painter.setFont(self._font(-1, bold=False))
         painter.setPen(qcolor(muted_hdr))
         left_mode = s.win_btn_placement.startswith("Left")
-        is_win11 = s.win_btn_style == "Windows 11 (Fluent)"
+        is_win11 = s.win_btn_style in ("Windows 11 (Fluent)", "Themed geometric (Squares + X)")
+        is_themed_sq = s.win_btn_style == "Themed geometric (Squares + X)"
         align = QtCore.Qt.AlignCenter if s.title_alignment == "Center" else (QtCore.Qt.AlignVCenter | QtCore.Qt.AlignLeft)
         pad_btns = 112 if is_win11 else 66
         text_rect = tb_rect.adjusted(pad_btns if left_mode else 14, 0, -(14 if left_mode else pad_btns), 0)
@@ -597,7 +667,36 @@ class PlasmaPreviewCanvas(QtWidgets.QWidget):
 
         # Dimmed window control buttons
         btn_y = tb_rect.center().y()
-        if is_win11:
+        if is_themed_sq:
+            btn_w = 34.0
+            syms = [
+                ("x", s.win_btn_close_color),
+                ("+", s.win_btn_max_color),
+                ("-", s.win_btn_min_color),
+            ] if not left_mode else [
+                ("x", s.win_btn_close_color),
+                ("-", s.win_btn_min_color),
+                ("+", s.win_btn_max_color),
+            ]
+            for idx, (sym, col) in enumerate(syms):
+                cx = (tb_rect.left() + (idx + 0.5) * btn_w) if left_mode else (tb_rect.right() - (idx + 0.5) * btn_w)
+                if sym == "x":
+                    r = 4.4
+                    painter.setBrush(QtCore.Qt.NoBrush)
+                    painter.setPen(QtGui.QPen(qcolor(col, 130), 1.6, QtCore.Qt.SolidLine, QtCore.Qt.RoundCap, QtCore.Qt.RoundJoin))
+                    painter.drawLine(QtCore.QPointF(cx - r, btn_y - r), QtCore.QPointF(cx + r, btn_y + r))
+                    painter.drawLine(QtCore.QPointF(cx + r, btn_y - r), QtCore.QPointF(cx - r, btn_y + r))
+                elif sym == "+":
+                    sq = 9.6
+                    painter.setBrush(qcolor(col, 32))
+                    painter.setPen(QtGui.QPen(qcolor(col, 130), 1.5))
+                    painter.drawRoundedRect(QtCore.QRectF(cx - sq / 2, btn_y - sq / 2, sq, sq), 1.8, 1.8)
+                else:
+                    sq = 5.0
+                    painter.setBrush(qcolor(col, 115))
+                    painter.setPen(QtGui.QPen(qcolor(col, 130), 1.1))
+                    painter.drawRoundedRect(QtCore.QRectF(cx - sq / 2, btn_y - sq / 2, sq, sq), 1.0, 1.0)
+        elif is_win11:
             btn_w = 34.0
             syms = ["x", "+", "-"] if not left_mode else ["x", "-", "+"]
             painter.setBrush(QtCore.Qt.NoBrush)
@@ -680,7 +779,7 @@ class PlasmaPreviewCanvas(QtWidgets.QWidget):
         painter.setFont(self._font(0, bold=(s.font_title_weight != "Regular")))
         painter.setPen(qcolor(hdr_fg))
         left_btns = s.win_btn_placement.startswith("Left")
-        btn_reserve = 136 if s.win_btn_style == "Windows 11 (Fluent)" else 78
+        btn_reserve = 136 if s.win_btn_style in ("Windows 11 (Fluent)", "Themed geometric (Squares + X)") else 78
         if s.title_alignment == "Center":
             painter.drawText(tb_rect, QtCore.Qt.AlignCenter, f"{s.name} — System Settings")
         else:
@@ -808,6 +907,9 @@ class PlasmaPreviewCanvas(QtWidgets.QWidget):
         self._register_hit("controls", ctrl_rect)
 
         # Checkbox (click checkbox or label to toggle)
+        is_light = s.polarity == "Light"
+        off_ctrl_bg = "#E2E5EA" if is_light else "#090B0E"
+        off_ctrl_border = "#B8BFC9" if is_light else s.accent_primary
         cb_rect = QtCore.QRectF(vx, vy + 4, 18, 18)
         self._checkbox_rect = QtCore.QRectF(vx, vy + 2, 70, 22)
         cb_path = rounded_path(cb_rect, s.radius_checkbox)
@@ -817,9 +919,9 @@ class PlasmaPreviewCanvas(QtWidgets.QWidget):
             painter.drawLine(QtCore.QPointF(cb_rect.left() + 4, cb_rect.center().y()), QtCore.QPointF(cb_rect.left() + 7.5, cb_rect.bottom() - 4.5))
             painter.drawLine(QtCore.QPointF(cb_rect.left() + 7.5, cb_rect.bottom() - 4.5), QtCore.QPointF(cb_rect.right() - 4, cb_rect.top() + 5))
         else:
-            painter.fillPath(cb_path, qcolor("#090B0E"))
+            painter.fillPath(cb_path, qcolor(off_ctrl_bg))
             painter.setBrush(QtCore.Qt.NoBrush)
-            painter.setPen(QtGui.QPen(qcolor(s.accent_primary, 200), 1.5))
+            painter.setPen(QtGui.QPen(qcolor(off_ctrl_border, 210), 1.5))
             painter.drawPath(cb_path)
         painter.setFont(self._font(-1))
         painter.setPen(qcolor(s.text_primary))
@@ -832,42 +934,42 @@ class PlasmaPreviewCanvas(QtWidgets.QWidget):
             sw_rad = max(3.0, min(5.0, float(s.radius_checkbox) + 2.0))
             sw_path = rounded_path(sw_rect, sw_rad)
             if self._switch_on:
-                sw_bg = blend_hex(s.accent_secondary, "#93C5FD", 0.32)
-                sw_border = s.accent_primary
+                sw_bg = s.accent_primary if is_light else blend_hex(s.accent_secondary, "#93C5FD", 0.32)
+                sw_border = s.accent_secondary if is_light else s.accent_primary
                 thumb_x = sw_rect.right() - 10.0
             else:
-                sw_bg = "#090B0E"
-                sw_border = s.accent_primary
+                sw_bg = off_ctrl_bg
+                sw_border = off_ctrl_border
                 thumb_x = sw_rect.left() + 10.0
             painter.fillPath(sw_path, qcolor(sw_bg))
             painter.setBrush(QtCore.Qt.NoBrush)
             painter.setPen(QtGui.QPen(qcolor(sw_border), 1.6))
             painter.drawPath(sw_path)
             painter.setPen(QtGui.QPen(QtGui.QColor(0, 0, 0, 55), 0.9))
-            painter.setBrush(qcolor(s.selection_fg))
+            painter.setBrush(qcolor("#FFFFFF"))
             painter.drawEllipse(QtCore.QPointF(thumb_x, sw_rect.center().y()), 5.8, 5.8)
         elif s.toggle_radio_style == "Outlined pill":
             sw_rect = QtCore.QRectF(vx + 78, vy + 4, 36, 18)
             self._switch_rect = QtCore.QRectF(sw_rect)
             sw_path = rounded_path(sw_rect, 9)
-            sw_bg = blend_hex(s.accent_secondary, "#93C5FD", 0.32) if self._switch_on else "#090B0E"
+            sw_bg = (s.accent_primary if is_light else blend_hex(s.accent_secondary, "#93C5FD", 0.32)) if self._switch_on else off_ctrl_bg
             thumb_x = (sw_rect.right() - 9.0) if self._switch_on else (sw_rect.left() + 9.0)
             painter.fillPath(sw_path, qcolor(sw_bg))
             painter.setBrush(QtCore.Qt.NoBrush)
-            painter.setPen(QtGui.QPen(qcolor(s.accent_primary), 1.6))
+            painter.setPen(QtGui.QPen(qcolor(s.accent_secondary if (is_light and self._switch_on) else (off_ctrl_border if not self._switch_on else s.accent_primary)), 1.6))
             painter.drawPath(sw_path)
             painter.setPen(QtGui.QPen(QtGui.QColor(0, 0, 0, 55), 0.9))
-            painter.setBrush(qcolor(s.selection_fg))
+            painter.setBrush(qcolor("#FFFFFF"))
             painter.drawEllipse(QtCore.QPointF(thumb_x, sw_rect.center().y()), 5.6, 5.6)
         else:  # Filled pill
             sw_rect = QtCore.QRectF(vx + 78, vy + 4, 36, 18)
             self._switch_rect = QtCore.QRectF(sw_rect)
-            sw_bg = s.accent_primary if self._switch_on else s.elevated_bg
+            sw_bg = s.accent_primary if self._switch_on else (off_ctrl_bg if is_light else s.elevated_bg)
             thumb_x = (sw_rect.right() - 9.0) if self._switch_on else (sw_rect.left() + 9.0)
             painter.fillPath(rounded_path(sw_rect, 9), qcolor(sw_bg))
-            painter.setPen(QtCore.Qt.NoPen)
-            painter.setBrush(qcolor(s.selection_fg))
-            painter.drawEllipse(QtCore.QPointF(thumb_x, sw_rect.center().y()), 6.5, 6.5)
+            painter.setPen(QtGui.QPen(QtGui.QColor(0, 0, 0, 45), 0.8))
+            painter.setBrush(qcolor("#FFFFFF"))
+            painter.drawEllipse(QtCore.QPointF(thumb_x, sw_rect.center().y()), 6.2, 6.2)
 
         # Slider (click or drag to slide)
         sl_x = vx + 128
@@ -982,13 +1084,17 @@ class PlasmaPreviewCanvas(QtWidgets.QWidget):
                 rr = QtCore.QRectF(rx_cursor, by + 2, 16, 16)
                 hit_r = QtCore.QRectF(rx_cursor, by, 76, 20)
                 self._radio_rects.append(hit_r)
-                painter.setBrush(qcolor("#090B0E" if not selected else blend_hex(s.view_bg, s.window_bg, 0.25)))
-                painter.setPen(QtGui.QPen(qcolor(s.accent_primary if selected else s.border_color, 235), 1.6))
-                painter.drawEllipse(rr)
                 if selected:
+                    painter.setBrush(qcolor(s.accent_primary))
+                    painter.setPen(QtGui.QPen(qcolor(s.accent_secondary if is_light else s.accent_primary, 240), 1.4))
+                    painter.drawEllipse(rr)
                     painter.setPen(QtCore.Qt.NoPen)
-                    painter.setBrush(qcolor(s.accent_secondary))
-                    painter.drawEllipse(rr.center(), 4.2, 4.2)
+                    painter.setBrush(qcolor("#FFFFFF"))
+                    painter.drawEllipse(rr.center(), 3.8, 3.8)
+                else:
+                    painter.setBrush(qcolor(off_ctrl_bg))
+                    painter.setPen(QtGui.QPen(qcolor(off_ctrl_border if is_light else s.border_color, 225), 1.5))
+                    painter.drawEllipse(rr)
                 painter.setFont(self._font(-2))
                 painter.setPen(qcolor(s.text_primary))
                 painter.drawText(QtCore.QRectF(rr.right() + 5, by, 58, 20), QtCore.Qt.AlignVCenter | QtCore.Qt.AlignLeft, r_lbl)
@@ -1006,9 +1112,9 @@ class PlasmaPreviewCanvas(QtWidgets.QWidget):
                     painter.drawLine(QtCore.QPointF(cb2_rect.left() + 3.5, cb2_rect.center().y()), QtCore.QPointF(cb2_rect.left() + 6.5, cb2_rect.bottom() - 4.0))
                     painter.drawLine(QtCore.QPointF(cb2_rect.left() + 6.5, cb2_rect.bottom() - 4.0), QtCore.QPointF(cb2_rect.right() - 3.5, cb2_rect.top() + 4.2))
                 else:
-                    painter.fillPath(cb2_path, qcolor("#090B0E"))
+                    painter.fillPath(cb2_path, qcolor(off_ctrl_bg))
                     painter.setBrush(QtCore.Qt.NoBrush)
-                    painter.setPen(QtGui.QPen(qcolor(s.accent_primary, 200), 1.4))
+                    painter.setPen(QtGui.QPen(qcolor(off_ctrl_border if is_light else s.accent_primary, 210), 1.4))
                     painter.drawPath(cb2_path)
                 painter.setFont(self._font(-2))
                 painter.setPen(qcolor(s.text_primary))
@@ -1144,7 +1250,8 @@ class PlasmaPreviewCanvas(QtWidgets.QWidget):
         size = float(max(10, min(20, s.win_btn_size)))
         cy = tb_rect.center().y()
 
-        if s.win_btn_style == "Windows 11 (Fluent)":
+        if s.win_btn_style in ("Windows 11 (Fluent)", "Themed geometric (Squares + X)"):
+            is_themed_sq = s.win_btn_style == "Themed geometric (Squares + X)"
             btn_w = max(36.0, min(46.0, size * 3.0))
             btn_h = tb_rect.height()
             if left_mode:
@@ -1174,19 +1281,39 @@ class PlasmaPreviewCanvas(QtWidgets.QWidget):
                 if is_hov:
                     if key == "win_btn_close":
                         painter.fillRect(brect, qcolor(col, 245))
+                    elif is_themed_sq:
+                        painter.fillRect(brect, qcolor(col, 52))
                     else:
                         painter.fillRect(brect, qcolor(hdr_fg, 30))
 
-                glyph_col = "#FFFFFF" if (is_hov and key == "win_btn_close") else hdr_fg
-                painter.setBrush(QtCore.Qt.NoBrush)
-                painter.setPen(QtGui.QPen(qcolor(glyph_col, 235), 1.15, QtCore.Qt.SolidLine, QtCore.Qt.RoundCap, QtCore.Qt.RoundJoin))
-                if sym == "x":
-                    painter.drawLine(QtCore.QPointF(cx - r, cy - r), QtCore.QPointF(cx + r, cy + r))
-                    painter.drawLine(QtCore.QPointF(cx + r, cy - r), QtCore.QPointF(cx - r, cy + r))
-                elif sym == "+":
-                    painter.drawRoundedRect(QtCore.QRectF(cx - r, cy - r, r * 2, r * 2), 1.5, 1.5)
+                if is_themed_sq:
+                    glyph_col = "#FFFFFF" if (is_hov and key == "win_btn_close") else col
+                    if sym == "x":
+                        painter.setBrush(QtCore.Qt.NoBrush)
+                        painter.setPen(QtGui.QPen(qcolor(glyph_col, 248), 1.9, QtCore.Qt.SolidLine, QtCore.Qt.RoundCap, QtCore.Qt.RoundJoin))
+                        painter.drawLine(QtCore.QPointF(cx - r, cy - r), QtCore.QPointF(cx + r, cy + r))
+                        painter.drawLine(QtCore.QPointF(cx + r, cy - r), QtCore.QPointF(cx - r, cy + r))
+                    elif sym == "+":
+                        sq = max(9.8, min(12.2, size * 0.78))
+                        painter.setBrush(qcolor(glyph_col, 58))
+                        painter.setPen(QtGui.QPen(qcolor(glyph_col, 245), 1.8, QtCore.Qt.SolidLine, QtCore.Qt.RoundCap, QtCore.Qt.RoundJoin))
+                        painter.drawRoundedRect(QtCore.QRectF(cx - sq / 2, cy - sq / 2, sq, sq), 2.0, 2.0)
+                    else:
+                        sq = max(5.2, min(6.6, size * 0.40))
+                        painter.setBrush(qcolor(glyph_col, 225))
+                        painter.setPen(QtGui.QPen(qcolor(glyph_col, 250), 1.3, QtCore.Qt.SolidLine, QtCore.Qt.RoundCap, QtCore.Qt.RoundJoin))
+                        painter.drawRoundedRect(QtCore.QRectF(cx - sq / 2, cy - sq / 2, sq, sq), 1.2, 1.2)
                 else:
-                    painter.drawLine(QtCore.QPointF(cx - r, cy), QtCore.QPointF(cx + r, cy))
+                    glyph_col = "#FFFFFF" if (is_hov and key == "win_btn_close") else hdr_fg
+                    painter.setBrush(QtCore.Qt.NoBrush)
+                    painter.setPen(QtGui.QPen(qcolor(glyph_col, 235), 1.15, QtCore.Qt.SolidLine, QtCore.Qt.RoundCap, QtCore.Qt.RoundJoin))
+                    if sym == "x":
+                        painter.drawLine(QtCore.QPointF(cx - r, cy - r), QtCore.QPointF(cx + r, cy + r))
+                        painter.drawLine(QtCore.QPointF(cx + r, cy - r), QtCore.QPointF(cx - r, cy + r))
+                    elif sym == "+":
+                        painter.drawRoundedRect(QtCore.QRectF(cx - r, cy - r, r * 2, r * 2), 1.5, 1.5)
+                    else:
+                        painter.drawLine(QtCore.QPointF(cx - r, cy), QtCore.QPointF(cx + r, cy))
             painter.setBrush(QtCore.Qt.NoBrush)
             return
 
@@ -1368,6 +1495,27 @@ class PlasmaPreviewCanvas(QtWidgets.QWidget):
             painter.drawText(mr.adjusted(10, 0, -8, 0), QtCore.Qt.AlignVCenter | QtCore.Qt.AlignLeft, name)
             y += 31
 
+    def _load_menu_icon_pixmap(self) -> Optional[QtGui.QPixmap]:
+        path = getattr(self.spec, "panel_menu_icon_path", "") or ""
+        if not path:
+            return None
+        resolved = os.path.abspath(os.path.expanduser(path.strip()))
+        if not os.path.isfile(resolved):
+            return None
+        try:
+            mtime = os.path.getmtime(resolved)
+        except OSError:
+            return None
+        key = (resolved, mtime)
+        if self._menu_icon_cache_key == key and self._menu_icon_pixmap is not None:
+            return self._menu_icon_pixmap
+        pm = QtGui.QPixmap(resolved)
+        if pm.isNull():
+            return None
+        self._menu_icon_pixmap = pm
+        self._menu_icon_cache_key = key
+        return pm
+
     def _draw_panel(self, painter: QtGui.QPainter, rect: QtCore.QRectF):
         s = self.spec
         rad = float(s.radius_panel if s.panel_floating else 0)
@@ -1383,7 +1531,8 @@ class PlasmaPreviewCanvas(QtWidgets.QWidget):
 
         # Kickoff launcher + Running Tasks block (Left or Center justified)
         tasks = [("Files", True), ("Term", False), ("Web", False), ("Code", False)]
-        k_size = 22.0
+        menu_pm = self._load_menu_icon_pixmap()
+        k_size = min(28.0, rect.height() - 10.0) if menu_pm is not None else 22.0
         k_gap = 16.0
         task_w = 52.0
         task_step = 58.0
@@ -1397,20 +1546,38 @@ class PlasmaPreviewCanvas(QtWidgets.QWidget):
         self._kickoff_rect = k_rect.adjusted(-4, -4, 4, 4)
         k_rad = min(6, s.radius_button)
         k_path = rounded_path(k_rect, k_rad)
-        if self._launcher_open:
-            painter.fillPath(k_path, qcolor(s.accent_primary))
-            painter.setBrush(QtCore.Qt.NoBrush)
-            painter.setPen(QtGui.QPen(qcolor(s.accent_secondary, 220), 1.2))
-            painter.drawPath(k_path)
-            painter.setPen(qcolor(s.selection_fg))
+        if menu_pm is not None:
+            if self._launcher_open:
+                bg_rect = k_rect.adjusted(-3.0, -3.0, 3.0, 3.0)
+                bg_path = rounded_path(bg_rect, k_rad)
+                painter.fillPath(bg_path, qcolor(s.accent_primary, 48))
+                painter.setBrush(QtCore.Qt.NoBrush)
+                painter.setPen(QtGui.QPen(qcolor(s.accent_secondary, 170), 1.0))
+                painter.drawPath(bg_path)
+            pw, ph = float(menu_pm.width()), float(menu_pm.height())
+            if pw > 0 and ph > 0:
+                scale = min(k_rect.width() / pw, k_rect.height() / ph)
+                dw, dh = pw * scale, ph * scale
+                dst = QtCore.QRectF(k_rect.center().x() - dw / 2.0, k_rect.center().y() - dh / 2.0, dw, dh)
+                painter.save()
+                painter.setRenderHint(QtGui.QPainter.SmoothPixmapTransform, True)
+                painter.drawPixmap(dst, menu_pm, QtCore.QRectF(0.0, 0.0, pw, ph))
+                painter.restore()
         else:
-            painter.fillPath(k_path, qcolor(s.button_bg, 210))
-            painter.setBrush(QtCore.Qt.NoBrush)
-            painter.setPen(QtGui.QPen(qcolor(s.border_color, 200), 1.0))
-            painter.drawPath(k_path)
-            painter.setPen(qcolor(fg))
-        painter.setFont(self._font(-2, bold=True))
-        painter.drawText(k_rect, QtCore.Qt.AlignCenter, "K")
+            if self._launcher_open:
+                painter.fillPath(k_path, qcolor(s.accent_primary))
+                painter.setBrush(QtCore.Qt.NoBrush)
+                painter.setPen(QtGui.QPen(qcolor(s.accent_secondary, 220), 1.2))
+                painter.drawPath(k_path)
+                painter.setPen(qcolor(s.selection_fg))
+            else:
+                painter.fillPath(k_path, qcolor(s.button_bg, 210))
+                painter.setBrush(QtCore.Qt.NoBrush)
+                painter.setPen(QtGui.QPen(qcolor(s.border_color, 200), 1.0))
+                painter.drawPath(k_path)
+                painter.setPen(qcolor(fg))
+            painter.setFont(self._font(-2, bold=True))
+            painter.drawText(k_rect, QtCore.Qt.AlignCenter, "K")
 
         # Task Manager icons (right next to Kickoff launcher)
         tx = k_rect.right() + k_gap

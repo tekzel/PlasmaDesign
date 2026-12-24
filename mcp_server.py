@@ -26,7 +26,13 @@ APP_DIR = os.path.dirname(os.path.abspath(__file__))
 if APP_DIR not in sys.path:
     sys.path.insert(0, APP_DIR)
 
-from ipc_bridge import load_shared_state, save_shared_state, send_ipc_command
+from asset_generator import (
+    AUTO_MENU_ICON_STYLES,
+    AUTO_WALLPAPER_STYLES,
+    build_theme_from_seed,
+    generate_theme_assets,
+)
+from ipc_bridge import load_shared_state, load_user_prefs, save_shared_state, send_ipc_command
 from md_exporter import export_markdown
 from theme_model import (
     ELEMENT_DEFINITIONS,
@@ -45,6 +51,7 @@ PROTOCOL_VERSION = "2024-11-05"
 DOCUMENTS_DIR = os.path.expanduser("~/Documents")
 
 WALLPAPER_NAMES = ["Dark Nebula", "Plasma Ocean", "Nordic Daylight", "Warm Dusk", "Textured Grid", "Dark Textured Grid"]
+CUSTOM_WALLPAPER_LABEL = "Custom Image"
 HEX_RE = re.compile(r"^#[0-9A-Fa-f]{6}$")
 
 COLOR_FIELDS = {
@@ -155,6 +162,7 @@ class HeadlessController:
         self.spec = ThemeSpec()
         self.selected_element = "button"
         self.wallpaper = "Dark Nebula"
+        self.custom_wallpaper_path = ""
         self._load_state()
 
     def _load_state(self):
@@ -163,9 +171,15 @@ class HeadlessController:
             self.spec = ThemeSpec.from_dict(st["spec"])
             self.selected_element = st.get("selected_element", "button")
             self.wallpaper = st.get("wallpaper", "Dark Nebula")
+            self.custom_wallpaper_path = st.get("custom_wallpaper_path", "") or self.spec.wallpaper_image_path
 
     def _save_state(self):
-        save_shared_state(self.spec.to_dict(), self.selected_element, self.wallpaper)
+        save_shared_state(
+            self.spec.to_dict(),
+            self.selected_element,
+            self.wallpaper,
+            self.custom_wallpaper_path,
+        )
 
     def handle(self, action: str, params: Dict[str, Any]) -> Dict[str, Any]:
         self._load_state()
@@ -176,6 +190,7 @@ class HeadlessController:
                 "gui_connected": False,
                 "selected_element": self.selected_element,
                 "wallpaper": self.wallpaper,
+                "custom_wallpaper_path": self.custom_wallpaper_path,
                 "spec": self.spec.to_dict(),
                 "contrast_report": compute_contrast_report(self.spec),
             }
@@ -210,6 +225,18 @@ class HeadlessController:
                 return {"ok": False, "errors": errors}
             for k, v in cleaned.items():
                 setattr(self.spec, k, v)
+            if "wallpaper_image_path" in cleaned and cleaned["wallpaper_image_path"]:
+                resolved = os.path.abspath(os.path.expanduser(cleaned["wallpaper_image_path"]))
+                if not os.path.isfile(resolved):
+                    return {"ok": False, "error": f"Custom wallpaper file not found: {resolved}"}
+                self.spec.wallpaper_image_path = resolved
+                self.custom_wallpaper_path = resolved
+                self.wallpaper = CUSTOM_WALLPAPER_LABEL
+            if "panel_menu_icon_path" in cleaned and cleaned["panel_menu_icon_path"]:
+                resolved_ic = os.path.abspath(os.path.expanduser(cleaned["panel_menu_icon_path"]))
+                if not os.path.isfile(resolved_ic):
+                    return {"ok": False, "error": f"Panel menu icon file not found: {resolved_ic}"}
+                self.spec.panel_menu_icon_path = resolved_ic
             self._save_state()
             return {
                 "ok": True,
@@ -226,12 +253,145 @@ class HeadlessController:
             return {"ok": True, "gui_connected": False, "base_radius": base, "radii": radii}
 
         if action == "set_wallpaper":
-            wall = params.get("wallpaper", "")
+            wall = str(params.get("wallpaper", "") or "").strip()
+            img_path = str(params.get("image_path", "") or "").strip()
+            if img_path or (wall and wall not in WALLPAPER_NAMES and wall != CUSTOM_WALLPAPER_LABEL):
+                candidate = os.path.abspath(os.path.expanduser(img_path or wall))
+                if not os.path.isfile(candidate):
+                    return {
+                        "ok": False,
+                        "error": f"Unknown wallpaper or missing image '{candidate}'. Available presets: {WALLPAPER_NAMES}, or pass a valid image path.",
+                    }
+                self.custom_wallpaper_path = candidate
+                self.spec.wallpaper_image_path = candidate
+                self.wallpaper = CUSTOM_WALLPAPER_LABEL
+                self._save_state()
+                return {
+                    "ok": True,
+                    "gui_connected": False,
+                    "wallpaper": self.wallpaper,
+                    "custom_wallpaper_path": self.custom_wallpaper_path,
+                }
+            if wall == CUSTOM_WALLPAPER_LABEL:
+                target = self.custom_wallpaper_path or self.spec.wallpaper_image_path
+                if not target or not os.path.isfile(os.path.expanduser(target)):
+                    return {"ok": False, "error": "No custom wallpaper image loaded. Provide 'image_path' with a valid PNG/JPG path."}
+                resolved = os.path.abspath(os.path.expanduser(target))
+                self.custom_wallpaper_path = resolved
+                self.spec.wallpaper_image_path = resolved
+                self.wallpaper = CUSTOM_WALLPAPER_LABEL
+                self._save_state()
+                return {
+                    "ok": True,
+                    "gui_connected": False,
+                    "wallpaper": self.wallpaper,
+                    "custom_wallpaper_path": self.custom_wallpaper_path,
+                }
             if wall not in WALLPAPER_NAMES:
                 return {"ok": False, "error": f"Unknown wallpaper '{wall}'. Available: {WALLPAPER_NAMES}"}
             self.wallpaper = wall
             self._save_state()
             return {"ok": True, "gui_connected": False, "wallpaper": wall}
+
+        if action == "set_panel_menu_icon":
+            icon_path = str(params.get("icon_path", "") or "").strip()
+            if icon_path:
+                resolved_ic = os.path.abspath(os.path.expanduser(icon_path))
+                if not os.path.isfile(resolved_ic):
+                    return {"ok": False, "error": f"Panel menu icon file not found: {resolved_ic}"}
+                self.spec.panel_menu_icon_path = resolved_ic
+            else:
+                self.spec.panel_menu_icon_path = ""
+            self._save_state()
+            return {
+                "ok": True,
+                "gui_connected": False,
+                "panel_menu_icon_path": self.spec.panel_menu_icon_path,
+            }
+
+        if action == "generate_theme_assets":
+            gen_w = bool(params.get("generate_wallpaper", self.spec.auto_generate_wallpaper))
+            gen_i = bool(params.get("generate_menu_icon", self.spec.auto_generate_menu_icon))
+            w_style = params.get("wallpaper_style") or self.spec.auto_wallpaper_style
+            i_style = params.get("menu_icon_style") or self.spec.auto_menu_icon_style
+            if w_style in AUTO_WALLPAPER_STYLES:
+                self.spec.auto_wallpaper_style = w_style
+            if i_style in AUTO_MENU_ICON_STYLES:
+                self.spec.auto_menu_icon_style = i_style
+            # Render via offscreen Qt subprocess to stay headless-safe
+            script = f"""
+import sys, json
+sys.path.insert(0, {APP_DIR!r})
+from qt_compat import QtWidgets
+from theme_model import ThemeSpec
+from asset_generator import generate_theme_assets
+app = QtWidgets.QApplication([])
+spec = ThemeSpec.from_dict({self.spec.to_dict()!r})
+res = generate_theme_assets(spec, generate_wallpaper={gen_w!r}, generate_menu_icon={gen_i!r}, wallpaper_style={w_style!r}, menu_icon_style={i_style!r})
+print(json.dumps(res))
+"""
+            env = os.environ.copy()
+            env["QT_QPA_PLATFORM"] = "offscreen"
+            proc = subprocess.run([sys.executable, "-c", script], env=env, capture_output=True, text=True, timeout=20)
+            if proc.returncode != 0:
+                return {"ok": False, "error": f"Asset generation failed: {proc.stderr.strip()}"}
+            res = json.loads(proc.stdout.strip().splitlines()[-1])
+            if "wallpaper_path" in res:
+                self.spec.include_wallpaper = True
+                self.spec.wallpaper_image_path = res["wallpaper_path"]
+                if not any("wallpaper" in c.lower() for c in self.spec.components):
+                    self.spec.components.append("Custom Wallpaper(s)")
+                self.custom_wallpaper_path = res["wallpaper_path"]
+                self.wallpaper = CUSTOM_WALLPAPER_LABEL
+            if "menu_icon_path" in res:
+                self.spec.panel_menu_icon_path = res["menu_icon_path"]
+            self._save_state()
+            return {"ok": True, "gui_connected": False, **res}
+
+        if action == "create_new_theme":
+            prefs = load_user_prefs()
+            cfg = {
+                "name": str(params.get("name") or "Custom Theme"),
+                "polarity": str(params.get("polarity") or "Dark"),
+                "accent_primary": str(params.get("accent_primary") or "#067D57"),
+                "base_radius": int(params.get("base_radius", 2)),
+                "panel_opacity": int(params.get("panel_opacity", 50)),
+                "auto_generate_wallpaper": bool(
+                    params.get("auto_generate_wallpaper", prefs.get("auto_generate_wallpaper", True))
+                ),
+                "auto_wallpaper_style": str(
+                    params.get("auto_wallpaper_style") or prefs.get("auto_wallpaper_style", "Fractured Glass")
+                ),
+                "auto_generate_menu_icon": bool(
+                    params.get("auto_generate_menu_icon", prefs.get("auto_generate_menu_icon", True))
+                ),
+                "auto_menu_icon_style": str(
+                    params.get("auto_menu_icon_style") or prefs.get("auto_menu_icon_style", "Faceted Prism")
+                ),
+                "author": str(params.get("author") or self.spec.author),
+            }
+            self.spec = build_theme_from_seed(**cfg)
+            self._save_state()
+            generated: Dict[str, Any] = {}
+            if self.spec.auto_generate_wallpaper or self.spec.auto_generate_menu_icon:
+                gen_res = self.handle(
+                    "generate_theme_assets",
+                    {
+                        "generate_wallpaper": self.spec.auto_generate_wallpaper,
+                        "generate_menu_icon": self.spec.auto_generate_menu_icon,
+                        "wallpaper_style": self.spec.auto_wallpaper_style,
+                        "menu_icon_style": self.spec.auto_menu_icon_style,
+                    },
+                )
+                if gen_res.get("ok"):
+                    generated = {k: v for k, v in gen_res.items() if k not in ("ok", "gui_connected")}
+            return {
+                "ok": True,
+                "gui_connected": False,
+                "spec": self.spec.to_dict(),
+                "generated": generated,
+                "contrast_report": compute_contrast_report(self.spec),
+            }
 
         if action == "capture_screenshot":
             out_path = params.get("output_path") or os.path.expanduser("~/.cache/plasmadesign-preview.png")
@@ -250,7 +410,11 @@ app = QtWidgets.QApplication([])
 st = load_shared_state() or {{}}
 spec = ThemeSpec.from_dict(st.get("spec", {{}}))
 c = PlasmaPreviewCanvas(spec)
-c.set_wallpaper(st.get("wallpaper", "Dark Nebula"))
+custom_wp = st.get("custom_wallpaper_path", "") or spec.wallpaper_image_path
+if st.get("wallpaper") == "Custom Image" and custom_wp:
+    c.set_custom_wallpaper(custom_wp)
+else:
+    c.set_wallpaper(st.get("wallpaper", "Dark Nebula"))
 c.set_selected_element(st.get("selected_element", "button"))
 c.show_overlays = {bool(params.get("show_overlays", True))!r}
 c.resize({int(params.get("width", 960))}, {int(params.get("height", 680))})
@@ -291,6 +455,9 @@ c.grab().save({out_path!r})
         if action == "load_project":
             in_path = os.path.expanduser(params["path"])
             self.spec = ThemeSpec.load_json(in_path)
+            if self.spec.wallpaper_image_path and os.path.isfile(os.path.expanduser(self.spec.wallpaper_image_path)):
+                self.custom_wallpaper_path = os.path.abspath(os.path.expanduser(self.spec.wallpaper_image_path))
+                self.wallpaper = CUSTOM_WALLPAPER_LABEL
             self._save_state()
             return {"ok": True, "gui_connected": False, "path": in_path, "spec": self.spec.to_dict()}
 
@@ -392,17 +559,87 @@ TOOLS = [
     },
     {
         "name": "set_wallpaper_backdrop",
-        "description": "Switch the simulated desktop wallpaper backdrop behind the preview canvas to test panel and popup translucency.",
+        "description": (
+            "Switch the desktop wallpaper backdrop behind the preview canvas to a built-in mood preset "
+            "(Dark Nebula, Plasma Ocean, Nordic Daylight, Warm Dusk, Textured Grid, Dark Textured Grid) "
+            "or a custom local PNG/JPG/WebP image file."
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "wallpaper": {
                     "type": "string",
-                    "enum": WALLPAPER_NAMES,
-                    "description": "Wallpaper mood preset.",
-                }
+                    "description": (
+                        "Built-in preset name (Dark Nebula, Plasma Ocean, Nordic Daylight, Warm Dusk, "
+                        "Textured Grid, Dark Textured Grid), 'Custom Image', or a local image file path."
+                    ),
+                },
+                "image_path": {
+                    "type": "string",
+                    "description": "Optional path to a local PNG/JPG/WebP image file to use as a custom wallpaper backdrop.",
+                },
             },
             "required": ["wallpaper"],
+        },
+    },
+    {
+        "name": "set_panel_menu_icon",
+        "description": "Set a custom local PNG/SVG icon for the Plasma panel launcher button, or pass an empty string to revert to the default 'K' badge.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "icon_path": {
+                    "type": "string",
+                    "description": "Path to a local PNG/SVG/WebP/ICO image file, or empty string '' to reset to default.",
+                }
+            },
+            "required": ["icon_path"],
+        },
+    },
+    {
+        "name": "generate_theme_assets",
+        "description": (
+            "Procedurally generate a themed 1920x1080 PNG wallpaper and/or 256x256 transparent panel menu icon "
+            "using the active theme's colors and apply them immediately to PlasmaDesign."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "generate_wallpaper": {"type": "boolean", "description": "Whether to generate & apply a themed wallpaper."},
+                "generate_menu_icon": {"type": "boolean", "description": "Whether to generate & apply a themed panel menu icon."},
+                "wallpaper_style": {
+                    "type": "string",
+                    "enum": AUTO_WALLPAPER_STYLES,
+                    "description": "Procedural wallpaper style.",
+                },
+                "menu_icon_style": {
+                    "type": "string",
+                    "enum": AUTO_MENU_ICON_STYLES,
+                    "description": "Procedural panel menu icon style.",
+                },
+            },
+        },
+    },
+    {
+        "name": "create_new_theme",
+        "description": (
+            "Create a brand-new KDE Plasma 6 theme from a name, polarity, and accent color, optionally "
+            "auto-generating and applying a matching wallpaper and panel menu icon."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string", "description": "New theme name."},
+                "polarity": {"type": "string", "enum": ["Dark", "Light", "Twilight"], "description": "Theme polarity."},
+                "accent_primary": {"type": "string", "description": "6-digit hex primary accent color (e.g. '#067D57')."},
+                "base_radius": {"type": "integer", "minimum": 0, "maximum": 22, "description": "Base corner radius in px (default 2)."},
+                "panel_opacity": {"type": "integer", "minimum": 35, "maximum": 100, "description": "Panel opacity percent (default 50)."},
+                "auto_generate_wallpaper": {"type": "boolean", "description": "Auto-generate & apply themed wallpaper."},
+                "auto_wallpaper_style": {"type": "string", "enum": AUTO_WALLPAPER_STYLES},
+                "auto_generate_menu_icon": {"type": "boolean", "description": "Auto-generate & apply themed panel menu icon."},
+                "auto_menu_icon_style": {"type": "string", "enum": AUTO_MENU_ICON_STYLES},
+            },
+            "required": ["name"],
         },
     },
     {
@@ -508,7 +745,25 @@ def call_tool(name: str, args: Dict[str, Any]) -> Tuple[bool, Any]:
         return (not res.get("ok", False), res)
 
     if name == "set_wallpaper_backdrop":
-        res = dispatch("set_wallpaper", {"wallpaper": args.get("wallpaper", "Dark Nebula")})
+        res = dispatch(
+            "set_wallpaper",
+            {
+                "wallpaper": args.get("wallpaper", "Dark Nebula"),
+                "image_path": args.get("image_path", ""),
+            },
+        )
+        return (not res.get("ok", False), res)
+
+    if name == "set_panel_menu_icon":
+        res = dispatch("set_panel_menu_icon", {"icon_path": args.get("icon_path", "")})
+        return (not res.get("ok", False), res)
+
+    if name == "generate_theme_assets":
+        res = dispatch("generate_theme_assets", args)
+        return (not res.get("ok", False), res)
+
+    if name == "create_new_theme":
+        res = dispatch("create_new_theme", args)
         return (not res.get("ok", False), res)
 
     if name == "check_contrast":

@@ -267,6 +267,16 @@ def export_markdown(spec: ThemeSpec) -> str:
         f"- **Icon Strategy:** `{spec.icon_strategy}` (Folders: `{spec.folder_color_mode}`)",
         f"- **Cursor Strategy:** `{spec.cursor_strategy}` (`{spec.cursor_size}px`)",
         f"- **Custom Wallpaper:** `{'Yes' if spec.include_wallpaper else 'No'}` — {spec.wallpaper_notes}",
+        *(
+            [f"- **Custom Wallpaper Image:** `{spec.wallpaper_image_path}`"]
+            if spec.wallpaper_image_path
+            else []
+        ),
+        *(
+            [f"- **Custom Panel Menu Icon:** `{spec.panel_menu_icon_path}`"]
+            if spec.panel_menu_icon_path
+            else []
+        ),
         "",
         "---",
         "",

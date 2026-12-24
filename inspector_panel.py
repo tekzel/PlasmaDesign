@@ -6,8 +6,10 @@ Right-hand inspector panel for the KDE Plasma 6 Interactive Theme Designer:
 
 from __future__ import annotations
 
+import os
 from typing import Callable, Dict, List, Optional
 
+from asset_generator import AUTO_MENU_ICON_STYLES, AUTO_WALLPAPER_STYLES
 from qt_compat import QtCore, QtGui, QtWidgets, Signal
 from theme_model import (
     ELEMENT_DEFINITIONS,
@@ -159,6 +161,8 @@ class InspectorPanel(QtWidgets.QWidget):
     elementPickedFromList = Signal(str)
     installRequested = Signal()
     packageRequested = Signal()
+    generateAssetsRequested = Signal(bool, bool)  # (gen_wallpaper, gen_menu_icon)
+    autoPrefsChanged = Signal(dict)
 
     def __init__(self, spec: ThemeSpec, parent=None):
         super().__init__(parent)
@@ -537,6 +541,7 @@ class InspectorPanel(QtWidgets.QWidget):
         self.cmb_btn_place = self._make_combo("win_btn_placement", ["Right (KDE/Windows)", "Left (macOS)"])
         self.cmb_btn_style = self._make_combo("win_btn_style", [
             "Windows 11 (Fluent)",
+            "Themed geometric (Squares + X)",
             "Traffic lights (colored)",
             "Traffic lights (hover)",
             "Monochrome minimal",
@@ -592,7 +597,65 @@ class InspectorPanel(QtWidgets.QWidget):
         f2.addRow("Panel Transparency:", self.cmb_panel_trans)
         f2.addRow("Task Indicator:", self.cmb_task_ind)
         f2.addRow("KWin Blur Level:", self.cmb_blur)
+
+        icon_row = QtWidgets.QHBoxLayout()
+        icon_row.setContentsMargins(0, 0, 0, 0)
+        icon_row.setSpacing(6)
+        self.lbl_menu_icon_thumb = QtWidgets.QLabel()
+        self.lbl_menu_icon_thumb.setFixedSize(22, 22)
+        self.lbl_menu_icon_thumb.setAlignment(QtCore.Qt.AlignCenter)
+        self.lbl_menu_icon_name = QtWidgets.QLabel("Default (K)")
+        self.lbl_menu_icon_name.setStyleSheet("color: #94A3B8;")
+        btn_pick_icon = QtWidgets.QPushButton("Choose…")
+        btn_pick_icon.setFixedWidth(74)
+        btn_pick_icon.clicked.connect(self._pick_panel_menu_icon)
+        btn_clear_icon = QtWidgets.QPushButton("Clear")
+        btn_clear_icon.setFixedWidth(54)
+        btn_clear_icon.clicked.connect(self._clear_panel_menu_icon)
+        icon_row.addWidget(self.lbl_menu_icon_thumb)
+        icon_row.addWidget(self.lbl_menu_icon_name, 1)
+        icon_row.addWidget(btn_pick_icon)
+        icon_row.addWidget(btn_clear_icon)
+        icon_wrap = QtWidgets.QWidget()
+        icon_wrap.setLayout(icon_row)
+        f2.addRow("Panel Menu Icon:", icon_wrap)
         lay.addLayout(f2)
+
+        lay.addWidget(_section_label("Auto-Generate Themed Wallpaper & Menu Icon"))
+        self.chk_auto_wall = QtWidgets.QCheckBox("Auto-generate themed wallpaper for new themes")
+        self.chk_auto_wall.toggled.connect(self._on_auto_gen_toggled)
+        lay.addWidget(self.chk_auto_wall)
+
+        self.chk_auto_icon = QtWidgets.QCheckBox("Auto-generate themed panel menu icon for new themes")
+        self.chk_auto_icon.toggled.connect(self._on_auto_gen_toggled)
+        lay.addWidget(self.chk_auto_icon)
+
+        self.chk_auto_on_preset = QtWidgets.QCheckBox("Also auto-generate & apply when switching Starter Presets")
+        self.chk_auto_on_preset.toggled.connect(self._on_auto_gen_toggled)
+        lay.addWidget(self.chk_auto_on_preset)
+
+        f_auto = QtWidgets.QFormLayout()
+        self.cmb_auto_wall_style = self._make_combo("auto_wallpaper_style", AUTO_WALLPAPER_STYLES)
+        self.cmb_auto_icon_style = self._make_combo("auto_menu_icon_style", AUTO_MENU_ICON_STYLES)
+        self.cmb_auto_wall_style.currentTextChanged.connect(lambda _v: self._emit_auto_prefs())
+        self.cmb_auto_icon_style.currentTextChanged.connect(lambda _v: self._emit_auto_prefs())
+        f_auto.addRow("Wallpaper Style:", self.cmb_auto_wall_style)
+        f_auto.addRow("Menu Icon Style:", self.cmb_auto_icon_style)
+        lay.addLayout(f_auto)
+
+        gen_btns = QtWidgets.QHBoxLayout()
+        gen_btns.setSpacing(6)
+        btn_gen_both = QtWidgets.QPushButton("Generate & Apply Both")
+        btn_gen_both.setToolTip("Procedurally generate a matching 1920x1080 wallpaper & 256x256 panel icon from your current colors and apply them")
+        btn_gen_both.clicked.connect(lambda: self.generateAssetsRequested.emit(True, True))
+        btn_gen_wall = QtWidgets.QPushButton("Wallpaper Only")
+        btn_gen_wall.clicked.connect(lambda: self.generateAssetsRequested.emit(True, False))
+        btn_gen_icon = QtWidgets.QPushButton("Icon Only")
+        btn_gen_icon.clicked.connect(lambda: self.generateAssetsRequested.emit(False, True))
+        gen_btns.addWidget(btn_gen_both, 2)
+        gen_btns.addWidget(btn_gen_wall, 1)
+        gen_btns.addWidget(btn_gen_icon, 1)
+        lay.addLayout(gen_btns)
 
         lay.addStretch(1)
         return _scroll_wrap(w)
@@ -757,6 +820,80 @@ class InspectorPanel(QtWidgets.QWidget):
         self.select_element(self._selected_element)
         self.specChanged.emit()
 
+    def _on_auto_gen_toggled(self, _checked: bool):
+        if self._updating_ui:
+            return
+        self.spec.auto_generate_wallpaper = self.chk_auto_wall.isChecked()
+        self.spec.auto_generate_menu_icon = self.chk_auto_icon.isChecked()
+        self._emit_auto_prefs()
+        self.specChanged.emit()
+
+    def _emit_auto_prefs(self):
+        if self._updating_ui:
+            return
+        self.autoPrefsChanged.emit({
+            "auto_generate_wallpaper": self.chk_auto_wall.isChecked(),
+            "auto_wallpaper_style": self.cmb_auto_wall_style.currentText(),
+            "auto_generate_menu_icon": self.chk_auto_icon.isChecked(),
+            "auto_menu_icon_style": self.cmb_auto_icon_style.currentText(),
+            "auto_generate_on_preset": self.chk_auto_on_preset.isChecked(),
+        })
+
+    def set_auto_on_preset(self, enabled: bool):
+        self._updating_ui = True
+        self.chk_auto_on_preset.setChecked(bool(enabled))
+        self._updating_ui = False
+
+    def _pick_panel_menu_icon(self):
+        pics_dir = os.path.expanduser("~/Pictures")
+        cur = getattr(self.spec, "panel_menu_icon_path", "") or ""
+        start_dir = (
+            os.path.dirname(cur)
+            if cur and os.path.isdir(os.path.dirname(cur))
+            else (pics_dir if os.path.isdir(pics_dir) else os.path.expanduser("~"))
+        )
+        path, _ = QtWidgets.QFileDialog.getOpenFileName(
+            self,
+            "PlasmaDesign — Choose Panel Menu Icon",
+            start_dir,
+            "Icons & Images (*.png *.svg *.jpg *.jpeg *.webp *.ico);;All Files (*)",
+        )
+        if not path:
+            return
+        resolved = os.path.abspath(os.path.expanduser(path))
+        pm = QtGui.QPixmap(resolved)
+        if pm.isNull():
+            QtWidgets.QMessageBox.warning(self, "Invalid Icon", f"Could not load icon image:\n{path}")
+            return
+        self.spec.panel_menu_icon_path = resolved
+        self._sync_menu_icon_preview()
+        self.specChanged.emit()
+
+    def _clear_panel_menu_icon(self):
+        if not self.spec.panel_menu_icon_path:
+            return
+        self.spec.panel_menu_icon_path = ""
+        self._sync_menu_icon_preview()
+        self.specChanged.emit()
+
+    def _sync_menu_icon_preview(self):
+        path = getattr(self.spec, "panel_menu_icon_path", "") or ""
+        resolved = os.path.abspath(os.path.expanduser(path)) if path else ""
+        if resolved and os.path.isfile(resolved):
+            pm = QtGui.QPixmap(resolved)
+            if not pm.isNull():
+                self.lbl_menu_icon_thumb.setPixmap(
+                    pm.scaled(20, 20, QtCore.Qt.KeepAspectRatio, QtCore.Qt.SmoothTransformation)
+                )
+                self.lbl_menu_icon_name.setText(os.path.basename(resolved))
+                self.lbl_menu_icon_name.setToolTip(resolved)
+                self.lbl_menu_icon_name.setStyleSheet("")
+                return
+        self.lbl_menu_icon_thumb.clear()
+        self.lbl_menu_icon_name.setText("Default (K)")
+        self.lbl_menu_icon_name.setToolTip("Using default PlasmaDesign 'K' launcher badge")
+        self.lbl_menu_icon_name.setStyleSheet("color: #94A3B8;")
+
     def _on_components_changed(self):
         if self._updating_ui:
             return
@@ -785,6 +922,9 @@ class InspectorPanel(QtWidgets.QWidget):
 
         self.chk_floating.setChecked(s.panel_floating)
         self.chk_notif_bar.setChecked(s.notification_accent_bar)
+        self.chk_auto_wall.setChecked(bool(getattr(s, "auto_generate_wallpaper", True)))
+        self.chk_auto_icon.setChecked(bool(getattr(s, "auto_generate_menu_icon", True)))
+        self._sync_menu_icon_preview()
 
         self.ed_name.setText(s.name)
         self.ed_author.setText(s.author)

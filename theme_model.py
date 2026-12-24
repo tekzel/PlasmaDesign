@@ -179,6 +179,7 @@ class ThemeSpec:
     button_opacity: int = 100  # 40 - 100 %
     panel_transparency_mode: str = "Adaptive"  # Opaque, Translucent + Blur, Adaptive
     panel_alignment: str = "Left"  # Left, Center
+    panel_menu_icon_path: str = ""
     task_indicator: str = "Bottom accent line"  # Bottom accent line, Small dot/pill, Filled rounded pill
     notification_accent_bar: bool = True
 
@@ -200,6 +201,11 @@ class ThemeSpec:
     cursor_size: int = 24
     include_wallpaper: bool = True
     wallpaper_notes: str = "Abstract atmospheric dark gradient matching the theme accent"
+    wallpaper_image_path: str = ""
+    auto_generate_wallpaper: bool = True
+    auto_wallpaper_style: str = "Fractured Glass"
+    auto_generate_menu_icon: bool = True
+    auto_menu_icon_style: str = "Faceted Prism"
 
     # 10. Motion & KWin Effects
     blur_level: str = "Frosted Glass"  # Off, Subtle Blur, Frosted Glass, Heavy Blur

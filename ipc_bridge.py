@@ -16,6 +16,38 @@ from typing import Any, Callable, Dict, Optional
 
 CACHE_DIR = os.path.expanduser("~/.cache")
 STATE_FILE = os.path.join(CACHE_DIR, "plasmadesign-state.json")
+PREFS_FILE = os.path.join(CACHE_DIR, "plasmadesign-prefs.json")
+
+DEFAULT_PREFS: Dict[str, Any] = {
+    "auto_generate_wallpaper": True,
+    "auto_wallpaper_style": "Fractured Glass",
+    "auto_generate_menu_icon": True,
+    "auto_menu_icon_style": "Faceted Prism",
+    "auto_generate_on_preset": False,
+}
+
+
+def load_user_prefs() -> Dict[str, Any]:
+    prefs = dict(DEFAULT_PREFS)
+    if os.path.isfile(PREFS_FILE):
+        try:
+            with open(PREFS_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict):
+                prefs.update(data)
+        except Exception:
+            pass
+    return prefs
+
+
+def save_user_prefs(prefs: Dict[str, Any]) -> None:
+    os.makedirs(CACHE_DIR, exist_ok=True)
+    merged = dict(DEFAULT_PREFS)
+    merged.update(prefs or {})
+    tmp = PREFS_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(merged, f, indent=2)
+    os.replace(tmp, PREFS_FILE)
 
 
 def get_socket_path() -> str:
@@ -26,12 +58,18 @@ def get_socket_path() -> str:
     return os.path.join(CACHE_DIR, "plasmadesign.sock")
 
 
-def save_shared_state(spec_dict: dict, selected_element: str = "button", wallpaper: str = "Dark Nebula") -> None:
+def save_shared_state(
+    spec_dict: dict,
+    selected_element: str = "button",
+    wallpaper: str = "Dark Nebula",
+    custom_wallpaper_path: str = "",
+) -> None:
     os.makedirs(CACHE_DIR, exist_ok=True)
     payload = {
         "spec": spec_dict,
         "selected_element": selected_element,
         "wallpaper": wallpaper,
+        "custom_wallpaper_path": custom_wallpaper_path,
     }
     tmp = STATE_FILE + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:

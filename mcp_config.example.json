@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "plasmadesign": {
+      "command": "python3",
+      "args": [
+        "/path/to/PlasmaDesign/mcp_server.py"
+      ]
+    }
+  }
+}

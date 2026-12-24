@@ -1408,6 +1408,257 @@ def build_gtk_titlebutton_svgs(spec: ThemeSpec) -> Dict[str, bytes]:
     return svgs
 
 
+GECKO_CSS_START = "/* === PlasmaDesign Start === */"
+GECKO_CSS_END = "/* === PlasmaDesign End === */"
+GECKO_JS_START = "// === PlasmaDesign Start ==="
+GECKO_JS_END = "// === PlasmaDesign End ==="
+
+GECKO_PROFILE_ROOTS = (
+    "~/.var/app/one.ablaze.floorp/.floorp",
+    "~/.floorp",
+    "~/.var/app/org.mozilla.firefox/.mozilla/firefox",
+    "~/.mozilla/firefox",
+    "~/.var/app/io.gitlab.librewolf-community/.librewolf",
+    "~/.librewolf",
+    "~/.var/app/app.zen_browser.zen/.zen",
+    "~/.zen",
+)
+
+
+def _svg_data_uri(svg_body: str) -> str:
+    from urllib.parse import quote
+    svg = f'<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">{svg_body}</svg>'
+    return f'url("data:image/svg+xml,{quote(svg)}")'
+
+
+def build_gecko_userchrome_css(spec: ThemeSpec) -> str:
+    """
+    Generate a marker-delimited userChrome.css snippet for Floorp / Firefox / LibreWolf / Zen
+    so tabs-in-titlebar CSD window controls match the theme's Aurorae window decorations.
+    """
+    hdr_fg = best_text_on(spec.header_bg, "#F8FAFC", "#0F172A")
+    is_win11 = spec.win_btn_style == "Windows 11 (Fluent)"
+    is_traffic = spec.win_btn_style.startswith("Traffic lights")
+    close_col = spec.win_btn_close_color
+    close_pressed = blend_hex(close_col, "#000000", 0.20)
+    max_col = spec.win_btn_max_color
+    min_col = spec.win_btn_min_color
+
+    def _glyph_uri(kind: str, col: str) -> str:
+        s = f'stroke="{col}" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" fill="none"'
+        if kind == "close":
+            return _svg_data_uri(f'<line x1="3.8" y1="3.8" x2="12.2" y2="12.2" {s}/><line x1="12.2" y1="3.8" x2="3.8" y2="12.2" {s}/>')
+        if kind == "max":
+            return _svg_data_uri(f'<rect x="3.8" y="3.8" width="8.4" height="8.4" rx="1.2" {s}/>')
+        if kind == "restore":
+            return _svg_data_uri(f'<rect x="3.4" y="5.6" width="6.8" height="6.8" rx="1.0" {s}/><path d="M5.6 5.6V3.6H12.4V10.4H10.2" {s}/>')
+        return _svg_data_uri(f'<line x1="3.5" y1="8.5" x2="12.5" y2="8.5" {s}/>')
+
+    ico_min = _glyph_uri("min", hdr_fg)
+    ico_max = _glyph_uri("max", hdr_fg)
+    ico_res = _glyph_uri("restore", hdr_fg)
+    ico_cls = _glyph_uri("close", hdr_fg)
+    ico_cls_w = _glyph_uri("close", "#FFFFFF")
+
+    if is_win11:
+        body = f"""
+  .titlebar-buttonbox {{
+    align-items: stretch !important;
+    gap: 0 !important;
+  }}
+
+  .titlebar-button {{
+    appearance: none !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    min-width: 44px !important;
+    min-height: 30px !important;
+    border-radius: 0 !important;
+    background-color: transparent !important;
+    justify-content: center !important;
+    align-items: center !important;
+    transition: background-color 120ms ease !important;
+  }}
+
+  .titlebar-button > .toolbarbutton-icon {{
+    width: 16px !important;
+    height: 16px !important;
+    border-radius: 0 !important;
+    background-color: transparent !important;
+    background-size: 16px 16px !important;
+    background-position: center center !important;
+    background-repeat: no-repeat !important;
+    list-style-image: none !important;
+  }}
+
+  .titlebar-min > .toolbarbutton-icon {{
+    background-image: {ico_min} !important;
+  }}
+  .titlebar-max > .toolbarbutton-icon {{
+    background-image: {ico_max} !important;
+  }}
+  .titlebar-restore > .toolbarbutton-icon {{
+    background-image: {ico_res} !important;
+  }}
+  .titlebar-close > .toolbarbutton-icon {{
+    background-image: {ico_cls} !important;
+  }}
+
+  .titlebar-button:hover {{
+    background-color: rgba(255, 255, 255, 0.13) !important;
+  }}
+  .titlebar-button:hover:active {{
+    background-color: rgba(255, 255, 255, 0.22) !important;
+  }}
+  .titlebar-button:hover > .toolbarbutton-icon,
+  .titlebar-button:hover:active > .toolbarbutton-icon {{
+    background-color: transparent !important;
+  }}
+
+  .titlebar-close:hover {{
+    background-color: {close_col} !important;
+  }}
+  .titlebar-close:hover:active {{
+    background-color: {close_pressed} !important;
+  }}
+  .titlebar-close:hover > .toolbarbutton-icon,
+  .titlebar-close:hover:active > .toolbarbutton-icon {{
+    background-color: transparent !important;
+    background-image: {ico_cls_w} !important;
+  }}
+
+  .titlebar-button:-moz-window-inactive > .toolbarbutton-icon {{
+    opacity: 0.58 !important;
+  }}
+"""
+    elif is_traffic:
+        ico_min_w = _glyph_uri("min", "#FFFFFF")
+        ico_max_w = _glyph_uri("max", "#FFFFFF")
+        ico_res_w = _glyph_uri("restore", "#FFFFFF")
+        body = f"""
+  .titlebar-button > .toolbarbutton-icon {{
+    width: 15px !important;
+    height: 15px !important;
+    border-radius: 999px !important;
+    background-image: none !important;
+    background-size: 11px 11px !important;
+    background-position: center center !important;
+    background-repeat: no-repeat !important;
+    list-style-image: none !important;
+  }}
+  .titlebar-min > .toolbarbutton-icon {{ background-color: {min_col} !important; }}
+  .titlebar-max > .toolbarbutton-icon,
+  .titlebar-restore > .toolbarbutton-icon {{ background-color: {max_col} !important; }}
+  .titlebar-close > .toolbarbutton-icon {{ background-color: {close_col} !important; }}
+  .titlebar-min:hover > .toolbarbutton-icon {{ background-image: {ico_min_w} !important; }}
+  .titlebar-max:hover > .toolbarbutton-icon {{ background-image: {ico_max_w} !important; }}
+  .titlebar-restore:hover > .toolbarbutton-icon {{ background-image: {ico_res_w} !important; }}
+  .titlebar-close:hover > .toolbarbutton-icon {{ background-image: {ico_cls_w} !important; }}
+  .titlebar-button:-moz-window-inactive > .toolbarbutton-icon {{ opacity: 0.45 !important; }}
+"""
+    else:
+        body = f"""
+  .titlebar-button > .toolbarbutton-icon {{
+    width: 22px !important;
+    height: 22px !important;
+    border-radius: 999px !important;
+    background-color: transparent !important;
+    background-size: 14px 14px !important;
+    background-position: center center !important;
+    background-repeat: no-repeat !important;
+    list-style-image: none !important;
+  }}
+  .titlebar-min > .toolbarbutton-icon {{ background-image: {ico_min} !important; }}
+  .titlebar-max > .toolbarbutton-icon {{ background-image: {ico_max} !important; }}
+  .titlebar-restore > .toolbarbutton-icon {{ background-image: {ico_res} !important; }}
+  .titlebar-close > .toolbarbutton-icon {{ background-image: {ico_cls} !important; }}
+  .titlebar-button:hover > .toolbarbutton-icon {{ background-color: rgba(255, 255, 255, 0.16) !important; }}
+  .titlebar-close:hover > .toolbarbutton-icon {{
+    background-color: {close_col} !important;
+    background-image: {ico_cls_w} !important;
+  }}
+  .titlebar-close:hover:active > .toolbarbutton-icon {{
+    background-color: {close_pressed} !important;
+    background-image: {ico_cls_w} !important;
+  }}
+"""
+
+    return (
+        f"{GECKO_CSS_START}\n"
+        f"/* Theme: {spec.name} — Window controls ({spec.win_btn_style}) */\n"
+        f"@-moz-document url(chrome://browser/content/browser.xhtml) {{{body}}}\n"
+        f"{GECKO_CSS_END}\n"
+    )
+
+
+def _upsert_marked_block(text: str, start_marker: str, end_marker: str, block: str) -> str:
+    """Replace an existing marked block in-place, or append it cleanly at the end."""
+    pattern = re.compile(re.escape(start_marker) + r".*?" + re.escape(end_marker) + r"\n?", re.DOTALL)
+    if pattern.search(text):
+        return pattern.sub(lambda _m: block, text, count=1)
+    if text and not text.endswith("\n"):
+        text += "\n"
+    if text:
+        text += "\n"
+    return text + block
+
+
+def _sync_gecko_browser_profiles(
+    spec: ThemeSpec,
+    applied: List[str],
+    warnings: List[str],
+) -> None:
+    """Safely update existing Floorp / Firefox / LibreWolf / Zen profiles' userChrome.css."""
+    css_block = build_gecko_userchrome_css(spec)
+    js_block = (
+        f"{GECKO_JS_START}\n"
+        f'user_pref("toolkit.legacyUserProfileCustomizations.stylesheets", true);\n'
+        f"{GECKO_JS_END}\n"
+    )
+    updated_profiles = 0
+    for root in GECKO_PROFILE_ROOTS:
+        root_dir = os.path.expanduser(root)
+        if not os.path.isdir(root_dir):
+            continue
+        try:
+            entries = sorted(os.listdir(root_dir))
+        except OSError:
+            continue
+        for entry in entries:
+            prof_dir = os.path.join(root_dir, entry)
+            if not os.path.isfile(os.path.join(prof_dir, "prefs.js")):
+                continue
+            try:
+                chrome_dir = os.path.join(prof_dir, "chrome")
+                os.makedirs(chrome_dir, exist_ok=True)
+                uc_path = os.path.join(chrome_dir, "userChrome.css")
+                existing_uc = ""
+                if os.path.isfile(uc_path):
+                    existing_uc = open(uc_path, "r", encoding="utf-8", errors="ignore").read()
+                    if GECKO_CSS_START not in existing_uc and not os.path.isfile(uc_path + ".plasmadesign.bak"):
+                        shutil.copy2(uc_path, uc_path + ".plasmadesign.bak")
+                with open(uc_path, "w", encoding="utf-8") as f:
+                    f.write(_upsert_marked_block(existing_uc, GECKO_CSS_START, GECKO_CSS_END, css_block))
+
+                ujs_path = os.path.join(prof_dir, "user.js")
+                existing_ujs = ""
+                if os.path.isfile(ujs_path):
+                    existing_ujs = open(ujs_path, "r", encoding="utf-8", errors="ignore").read()
+                if (
+                    'toolkit.legacyUserProfileCustomizations.stylesheets", true' not in existing_ujs
+                    or GECKO_JS_START in existing_ujs
+                ):
+                    with open(ujs_path, "w", encoding="utf-8") as f:
+                        f.write(_upsert_marked_block(existing_ujs, GECKO_JS_START, GECKO_JS_END, js_block))
+                updated_profiles += 1
+            except OSError as exc:
+                warnings.append(f"Browser profile {prof_dir}: {exc}")
+
+    if updated_profiles:
+        plural = "profile" if updated_profiles == 1 else "profiles"
+        applied.append(f"Floorp / Firefox Window Buttons ({updated_profiles} {plural} — restart browser to apply)")
+
+
 # ---------------------------------------------------------------------------
 # 7. Custom High-Res Wallpaper Renderer (1920x1080 PNG)
 # ---------------------------------------------------------------------------
@@ -2804,6 +3055,8 @@ def install_theme_to_host(
     if config_files:
         applied.append("GTK 3 / GTK 4 CSS Overrides (~/.config/gtk-3.0 & gtk-4.0)")
         _ensure_gtk_breeze_and_flatpak(spec, local_config, applied, warnings, apply_flatpak=apply_now)
+    if config_files or f"aurorae/themes/{slug}/decoration.svg" in share_files:
+        _sync_gecko_browser_profiles(spec, applied, warnings)
     if f"org.kde.syntax-highlighting/themes/{slug}.theme" in share_files:
         applied.append(f"Companion Palettes (Konsole + Kate '{spec.name}')")
     if f"sddm/themes/{slug}/Main.qml" in share_files:
@@ -2921,6 +3174,9 @@ def package_theme_archive(
         wallpaper_name=wallpaper_name,
     )
     has_gtk = bool(config_files)
+    has_deco = f"aurorae/themes/{slug}/decoration.svg" in share_files
+    has_gecko = has_gtk or has_deco
+    gecko_css_bytes = build_gecko_userchrome_css(spec).encode("utf-8") if has_gecko else b""
     has_wall = f"wallpapers/{slug}/contents/images/1920x1080.png" in share_files
     has_ksplash = f"plasma/look-and-feel/{lnf_id}/contents/splash/Splash.qml" in share_files
     has_sddm = f"sddm/themes/{slug}/Main.qml" in share_files
@@ -3029,6 +3285,54 @@ fi
         if has_sddm
         else ""
     )
+    gecko_install_block = ""
+    if has_gecko:
+        gecko_install_block = """
+# Sync Floorp / Firefox / LibreWolf / Zen tabs-in-titlebar window buttons (marker-guarded & non-destructive)
+if [ -f "$SCRIPT_DIR/config/gecko-userChrome.css" ] && command -v python3 >/dev/null 2>&1; then
+    python3 - "$SCRIPT_DIR/config/gecko-userChrome.css" <<'PYEOF' || true
+import os, re, shutil, sys
+css_block = open(sys.argv[1], encoding="utf-8").read()
+CS, CE = "/* === PlasmaDesign Start === */", "/* === PlasmaDesign End === */"
+JS, JE = "// === PlasmaDesign Start ===", "// === PlasmaDesign End ==="
+js_block = JS + '\\nuser_pref("toolkit.legacyUserProfileCustomizations.stylesheets", true);\\n' + JE + '\\n'
+roots = [
+    "~/.var/app/one.ablaze.floorp/.floorp", "~/.floorp",
+    "~/.var/app/org.mozilla.firefox/.mozilla/firefox", "~/.mozilla/firefox",
+    "~/.var/app/io.gitlab.librewolf-community/.librewolf", "~/.librewolf",
+    "~/.var/app/app.zen_browser.zen/.zen", "~/.zen",
+]
+def upsert(text, s, e, blk):
+    pat = re.compile(re.escape(s) + r".*?" + re.escape(e) + r"\\n?", re.DOTALL)
+    if pat.search(text):
+        return pat.sub(lambda _m: blk, text, count=1)
+    if text and not text.endswith("\\n"): text += "\\n"
+    if text: text += "\\n"
+    return text + blk
+count = 0
+for r in roots:
+    rd = os.path.expanduser(r)
+    if not os.path.isdir(rd): continue
+    for name in sorted(os.listdir(rd)):
+        pd = os.path.join(rd, name)
+        if not os.path.isfile(os.path.join(pd, "prefs.js")): continue
+        ch = os.path.join(pd, "chrome")
+        os.makedirs(ch, exist_ok=True)
+        uc = os.path.join(ch, "userChrome.css")
+        ex = open(uc, encoding="utf-8", errors="ignore").read() if os.path.isfile(uc) else ""
+        if os.path.isfile(uc) and CS not in ex and not os.path.isfile(uc + ".plasmadesign.bak"):
+            shutil.copy2(uc, uc + ".plasmadesign.bak")
+        open(uc, "w", encoding="utf-8").write(upsert(ex, CS, CE, css_block))
+        uj = os.path.join(pd, "user.js")
+        exj = open(uj, encoding="utf-8", errors="ignore").read() if os.path.isfile(uj) else ""
+        if 'toolkit.legacyUserProfileCustomizations.stylesheets", true' not in exj or JS in exj:
+            open(uj, "w", encoding="utf-8").write(upsert(exj, JS, JE, js_block))
+        count += 1
+if count:
+    print(f"Synced window controls for {count} Floorp/Firefox profile(s) (restart browser to apply).")
+PYEOF
+fi
+"""
 
     install_sh = f"""#!/usr/bin/env bash
 set -euo pipefail
@@ -3040,7 +3344,7 @@ echo "Installing KDE Plasma 6 theme: {spec.name} ({slug})..."
 mkdir -p "$TARGET_SHARE"
 cp -a "$SCRIPT_DIR/share/." "$TARGET_SHARE/"
 rm -f "${{XDG_CACHE_HOME:-$HOME/.cache}}"/plasma_theme_*.kcache "${{XDG_CACHE_HOME:-$HOME/.cache}}"/plasma-svgelements-* "${{XDG_CACHE_HOME:-$HOME/.cache}}"/ksvg-elements* 2>/dev/null || true
-{gtk_install_block}
+{gtk_install_block}{gecko_install_block}
 echo "Applying {spec.name} to current KDE Plasma 6 session..."
 [ -f "$TARGET_SHARE/color-schemes/{slug}.colors" ] && command -v plasma-apply-colorscheme >/dev/null 2>&1 && plasma-apply-colorscheme "{slug}" || true
 [ -d "$TARGET_SHARE/plasma/desktoptheme/{slug}" ] && command -v plasma-apply-desktoptheme >/dev/null 2>&1 && plasma-apply-desktoptheme "{slug}" || true
@@ -3089,6 +3393,38 @@ for gv in gtk-3.0 gtk-4.0; do
     rm -rf "$TARGET_CONFIG/$gv/plasmadesign-buttons"
 done
 
+if command -v python3 >/dev/null 2>&1; then
+    python3 - <<'PYEOF' || true
+import os, re
+CS, CE = "/* === PlasmaDesign Start === */", "/* === PlasmaDesign End === */"
+JS, JE = "// === PlasmaDesign Start ===", "// === PlasmaDesign End ==="
+roots = [
+    "~/.var/app/one.ablaze.floorp/.floorp", "~/.floorp",
+    "~/.var/app/org.mozilla.firefox/.mozilla/firefox", "~/.mozilla/firefox",
+    "~/.var/app/io.gitlab.librewolf-community/.librewolf", "~/.librewolf",
+    "~/.var/app/app.zen_browser.zen/.zen", "~/.zen",
+]
+def strip_blk(path, s, e):
+    if not os.path.isfile(path): return
+    txt = open(path, encoding="utf-8", errors="ignore").read()
+    pat = re.compile(r"\\n?" + re.escape(s) + r".*?" + re.escape(e) + r"\\n?", re.DOTALL)
+    if not pat.search(txt): return
+    cleaned = pat.sub("", txt).strip()
+    if cleaned:
+        open(path, "w", encoding="utf-8").write(cleaned + "\\n")
+    else:
+        os.remove(path)
+for r in roots:
+    rd = os.path.expanduser(r)
+    if not os.path.isdir(rd): continue
+    for name in os.listdir(rd):
+        pd = os.path.join(rd, name)
+        if not os.path.isfile(os.path.join(pd, "prefs.js")): continue
+        strip_blk(os.path.join(pd, "chrome", "userChrome.css"), CS, CE)
+        strip_blk(os.path.join(pd, "user.js"), JS, JE)
+PYEOF
+fi
+
 if command -v plasma-apply-lookandfeel >/dev/null 2>&1; then
     plasma-apply-lookandfeel -a org.kde.breezedark.desktop || true
 fi
@@ -3126,6 +3462,9 @@ To uninstall and revert to Breeze Dark:
 
         for rel_path, content in sorted(config_files.items()):
             _add_bytes(f"config/{rel_path}", content, 0o644)
+
+        if has_gecko and gecko_css_bytes:
+            _add_bytes("config/gecko-userChrome.css", gecko_css_bytes, 0o644)
 
         _add_bytes("install.sh", install_sh.encode("utf-8"), 0o755)
         _add_bytes("uninstall.sh", uninstall_sh.encode("utf-8"), 0o755)

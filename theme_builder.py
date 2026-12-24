@@ -2379,6 +2379,10 @@ def render_sddm_preview_png(spec: ThemeSpec, wall_png_bytes: Optional[bytes] = N
     """Render an accurate 1280x720 preview PNG of the SDDM login screen for KDE System Settings."""
     from qt_compat import QtCore, QtGui
 
+    if QtGui.QGuiApplication.instance() is None:
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        _app_ref = QtGui.QGuiApplication([])
+
     w, h = 1280, 720
     img = QtGui.QImage(w, h, QtGui.QImage.Format_ARGB32_Premultiplied)
 

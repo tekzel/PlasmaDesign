@@ -2124,6 +2124,149 @@ echo "Installed and activated SDDM login theme '{spec.name}' at $DST_DIR"
     }
 
 
+def render_sddm_preview_png(spec: ThemeSpec, wall_png_bytes: Optional[bytes] = None) -> bytes:
+    """Render an accurate 1280x720 preview PNG of the SDDM login screen for KDE System Settings."""
+    from qt_compat import QtCore, QtGui
+
+    w, h = 1280, 720
+    img = QtGui.QImage(w, h, QtGui.QImage.Format_ARGB32_Premultiplied)
+
+    def qc(hex_str: str, alpha: int = 255) -> QtGui.QColor:
+        r, g, b = hex_to_rgb(hex_str)
+        return QtGui.QColor(r, g, b, max(0, min(255, int(alpha))))
+
+    img.fill(qc(spec.view_bg))
+    p = QtGui.QPainter(img)
+    p.setRenderHint(QtGui.QPainter.Antialiasing, True)
+    p.setRenderHint(QtGui.QPainter.TextAntialiasing, True)
+    p.setRenderHint(QtGui.QPainter.SmoothPixmapTransform, True)
+
+    # Wallpaper backdrop
+    if wall_png_bytes:
+        bg = QtGui.QImage()
+        if bg.loadFromData(wall_png_bytes, "PNG"):
+            scaled = bg.scaled(w, h, QtCore.Qt.KeepAspectRatioByExpanding, QtCore.Qt.SmoothTransformation)
+            sx = max(0, (scaled.width() - w) // 2)
+            sy = max(0, (scaled.height() - h) // 2)
+            p.drawImage(0, 0, scaled, sx, sy, w, h)
+
+    # Subtle dark vignette matching Main.qml
+    vig = QtGui.QLinearGradient(0, 0, 0, h)
+    vig.setColorAt(0.0, QtGui.QColor(8, 13, 23, 108))
+    vig.setColorAt(0.5, QtGui.QColor(8, 13, 23, 36))
+    vig.setColorAt(1.0, QtGui.QColor(8, 13, 23, 132))
+    p.fillRect(0, 0, w, h, vig)
+
+    hdr_fg = best_text_on(spec.panel_bg, "#F8FAFC", "#0F172A")
+    card_alpha = int(round(max(0.65, min(0.95, spec.popup_opacity / 100.0)) * 255))
+
+    # Top Clock & Date
+    clock_font = QtGui.QFont(spec.font_ui or "Sans", 46, QtGui.QFont.DemiBold)
+    p.setFont(clock_font)
+    p.setPen(qc(hdr_fg))
+    p.drawText(QtCore.QRect(0, 56, w, 74), QtCore.Qt.AlignHCenter | QtCore.Qt.AlignVCenter, "12:00")
+
+    date_font = QtGui.QFont(spec.font_ui or "Sans", 13)
+    p.setFont(date_font)
+    p.setPen(qc(spec.text_muted))
+    p.drawText(QtCore.QRect(0, 132, w, 28), QtCore.Qt.AlignHCenter | QtCore.Qt.AlignVCenter, "Thursday, December 24")
+
+    # Centered Frosted Login Card
+    cw, ch = 380, 310
+    cx = (w - cw) // 2
+    cy = (h - ch) // 2 + 16
+    crad = max(3, int(spec.radius_popup))
+
+    p.setBrush(qc(spec.panel_bg, card_alpha))
+    p.setPen(QtGui.QPen(qc(spec.border_color), 1.2))
+    p.drawRoundedRect(QtCore.QRectF(cx, cy, cw, ch), crad, crad)
+
+    # Subtle glass top highlight hairline
+    p.setPen(QtGui.QPen(QtGui.QColor(148, 196, 252, 90), 1))
+    p.drawLine(cx + crad, cy + 1, cx + cw - crad, cy + 1)
+
+    # User avatar medallion
+    arad = 32
+    acx = cx + cw // 2
+    acy = cy + 28 + arad
+    p.setBrush(qc(spec.accent_primary, 72))
+    p.setPen(QtGui.QPen(qc(spec.accent_secondary), 2))
+    p.drawEllipse(QtCore.QPointF(acx, acy), arad, arad)
+    p.setFont(QtGui.QFont(spec.font_ui or "Sans", 20, QtGui.QFont.Bold))
+    p.setPen(qc(hdr_fg))
+    p.drawText(QtCore.QRect(acx - arad, acy - arad, arad * 2, arad * 2), QtCore.Qt.AlignCenter, "U")
+
+    # Theme Title
+    p.setFont(QtGui.QFont(spec.font_ui or "Sans", 14, QtGui.QFont.DemiBold))
+    p.setPen(qc(hdr_fg))
+    p.drawText(QtCore.QRect(cx + 28, cy + 104, cw - 56, 28), QtCore.Qt.AlignCenter, spec.name)
+
+    # Username & Password fields
+    fw = cw - 56
+    fx = cx + 28
+    in_rad = max(1, int(spec.radius_input))
+    in_font = QtGui.QFont(spec.font_ui or "Sans", 10)
+    p.setFont(in_font)
+    for idx, placeholder in enumerate(("Username", "Password")):
+        fy = cy + 144 + idx * 50
+        p.setBrush(qc(spec.view_bg, 235))
+        p.setPen(QtGui.QPen(qc(spec.accent_secondary if idx == 1 else spec.border_color), 1.4 if idx == 1 else 1.0))
+        p.drawRoundedRect(QtCore.QRectF(fx, fy, fw, 38), in_rad, in_rad)
+        p.setPen(qc(spec.text_muted))
+        p.drawText(QtCore.QRect(fx + 12, fy, fw - 24, 38), QtCore.Qt.AlignVCenter | QtCore.Qt.AlignLeft, placeholder)
+
+    # Log In Button
+    by = cy + 246
+    btn_rad = max(1, int(spec.radius_button))
+    p.setBrush(qc(spec.accent_primary))
+    p.setPen(QtGui.QPen(qc(spec.accent_secondary), 1))
+    p.drawRoundedRect(QtCore.QRectF(fx, by, fw, 38), btn_rad, btn_rad)
+    p.setFont(QtGui.QFont(spec.font_ui or "Sans", 11, QtGui.QFont.Bold))
+    p.setPen(qc(spec.selection_fg))
+    p.drawText(QtCore.QRect(fx, by, fw, 38), QtCore.Qt.AlignCenter, "Log In")
+
+    # Bottom Floating Session + Power Bar
+    bw, bh = 556, 46
+    bx = (w - bw) // 2
+    bar_y = h - 24 - bh
+    bar_rad = max(3, int(spec.radius_panel))
+    p.setBrush(qc(spec.panel_bg, 200))
+    p.setPen(QtGui.QPen(qc(spec.border_color), 1))
+    p.drawRoundedRect(QtCore.QRectF(bx, bar_y, bw, bh), bar_rad, bar_rad)
+
+    # Session ComboBox
+    sx, sy, sw, sh = bx + 14, bar_y + 7, 196, 32
+    p.setBrush(qc(spec.view_bg, 235))
+    p.setPen(QtGui.QPen(qc(spec.border_color), 1))
+    p.drawRoundedRect(QtCore.QRectF(sx, sy, sw, sh), btn_rad, btn_rad)
+    p.setFont(QtGui.QFont(spec.font_ui or "Sans", 10))
+    p.setPen(qc(spec.text_primary))
+    p.drawText(QtCore.QRect(sx + 10, sy, sw - 30, sh), QtCore.Qt.AlignVCenter | QtCore.Qt.AlignLeft, "Plasma (Wayland)")
+    p.setPen(qc(spec.text_muted))
+    p.drawText(QtCore.QRect(sx + sw - 22, sy, 16, sh), QtCore.Qt.AlignCenter, "▾")
+
+    # Divider
+    div_x = sx + sw + 12
+    p.setPen(QtGui.QPen(qc(spec.border_color), 1))
+    p.drawLine(div_x, bar_y + 12, div_x, bar_y + bh - 12)
+
+    # Power buttons
+    for idx, label in enumerate(("Sleep", "Restart", "Shut Down")):
+        px = div_x + 13 + idx * 108
+        p.setBrush(qc(spec.button_bg))
+        p.setPen(QtGui.QPen(qc(spec.border_color), 1))
+        p.drawRoundedRect(QtCore.QRectF(px, sy, 96, sh), btn_rad, btn_rad)
+        p.setPen(qc(spec.text_primary))
+        p.drawText(QtCore.QRect(px, sy, 96, sh), QtCore.Qt.AlignCenter, label)
+
+    p.end()
+
+    buf = QtCore.QBuffer()
+    buf.open(QtCore.QIODevice.WriteOnly)
+    img.save(buf, "PNG")
+    return bytes(buf.data())
+
+
 # ---------------------------------------------------------------------------
 # Assemble Complete Theme Tree (shared by Install and Package)
 # ---------------------------------------------------------------------------
@@ -2357,15 +2500,14 @@ Theme={ksplash_target}
         files[f"konsole/{slug}.colorscheme"] = build_konsole_colorscheme(spec).encode("utf-8")
         files[f"org.kde.syntax-highlighting/themes/{slug}.theme"] = build_kate_theme_json(spec).encode("utf-8")
 
-    # 8. SDDM Login Screen (staged under share/sddm/themes/<Slug>/ with sudo helper)
+    # 8. SDDM Login Screen (staged under share/sddm/themes/<Slug>/ with sudo/pkexec helper)
     if want_sddm:
         sd = f"sddm/themes/{slug}"
         for fn, txt in build_sddm_files(spec).items():
             files[f"{sd}/{fn}"] = txt.encode("utf-8")
         if wall_png_bytes:
             files[f"{sd}/backdrop.png"] = wall_png_bytes
-        if preview_png_bytes:
-            files[f"{sd}/preview.png"] = preview_png_bytes
+        files[f"{sd}/preview.png"] = render_sddm_preview_png(spec, wall_png_bytes)
 
     # 9. GTK 3 / GTK 4 CSS Overrides + CSD Window Decoration Buttons (native & Flatpak)
     if want_gtk:
@@ -2666,7 +2808,19 @@ def install_theme_to_host(
         applied.append(f"Companion Palettes (Konsole + Kate '{spec.name}')")
     if f"sddm/themes/{slug}/Main.qml" in share_files:
         sddm_script = os.path.join(local_share, f"sddm/themes/{slug}/install-sddm.sh")
-        warnings.append(f"SDDM staged at ~/.local/share/sddm/themes/{slug}/ — run `sudo {sddm_script}` to activate login screen system-wide.")
+        if apply_now and shutil.which("pkexec"):
+            res = subprocess.run(["pkexec", sddm_script], capture_output=True, text=True)
+            if res.returncode == 0:
+                applied.append(f"SDDM Login Screen ({spec.name})")
+            else:
+                msg = (res.stderr or res.stdout or "authorization cancelled").strip()
+                warnings.append(
+                    f"SDDM staged at ~/.local/share/sddm/themes/{slug}/ ({msg}) — run `sudo {sddm_script}` to activate login screen system-wide."
+                )
+        else:
+            warnings.append(
+                f"SDDM staged at ~/.local/share/sddm/themes/{slug}/ — run `sudo {sddm_script}` to activate login screen system-wide."
+            )
 
     if apply_now:
         def _run(cmd: List[str], label: str):
